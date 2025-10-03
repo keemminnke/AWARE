@@ -16,7 +16,7 @@ project-root/
 ```
 <br>
 
-## 🚀 설치 및 실행 방법
+### 🚀 설치 및 실행 방법
 
 ```bash
 # 필요한 library 설치 (Ubuntu)
