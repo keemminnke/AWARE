@@ -3,6 +3,9 @@ Visual-RAG Benchmark Dataset 밑의 코드를 사용해 생성하면 됩니다.
 MDRAG/data 경로에서 실행하도록 하세요
 <br><br>
 
+### Google Drive
+tar 파일 받아서 train/에 풀면 됩니다.
+https://drive.google.com/drive/folders/1qox0PnnibMb4mV7agY_l32KmbZGxHlqR?usp=sharing
 
 ### 📂디렉토리 구조
 ```plaintext
@@ -17,6 +20,7 @@ project-root/
 <br>
 
 ### 🚀 설치 및 실행 방법
+만약, 이후에 다시 unzip해야하면 밑의 코드 필요
 
 ```bash
 # 필요한 library 설치 (Ubuntu)
