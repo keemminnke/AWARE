@@ -51,3 +51,8 @@ pv -s "$(stat -c %s "$TAR_PATH")" "$TAR_PATH" \
       -xvT "$DATA_DIR/files_to_extract_train.txt" \
       --overwrite --strip-components=1 -f -
 ```
+
+```bash
+# 확인했을때 98345개면 완료
+find "$INAT_DIR/train" -type f -iname '*.jpg' | wc -l
+```
