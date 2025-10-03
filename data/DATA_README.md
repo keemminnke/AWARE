@@ -4,8 +4,9 @@ MDRAG/data 경로에서 실행하도록 하세요
 <br><br>
 
 ### Google Drive
-tar 파일 받아서 train/에 풀면 됩니다.
+tar 파일 받아서 train/에 풀면 됩니다.<br>
 https://drive.google.com/drive/folders/1qox0PnnibMb4mV7agY_l32KmbZGxHlqR?usp=sharing
+<br><br>
 
 ### 📂디렉토리 구조
 ```plaintext
