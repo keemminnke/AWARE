@@ -5,15 +5,21 @@ import faiss
 import torch
 from transformers import CLIPProcessor, CLIPModel
 from math import log2
+from utils import read_jsonl, load_json, load_numpy, save_json, setup_logging, get_device, validate_file_exists, format_number
 
-def read_jsonl(path):
-    with open(path, 'r', encoding='utf-8') as f:
-        for line in f:
-            line=line.strip()
-            if not line: continue
-            yield json.loads(line)
+# 로깅 설정
+setup_logging()
 
 def group_by_species(jsonl):
+    """
+    JSONL 파일을 종별로 그룹화하는 함수
+
+    Args:
+        jsonl: JSONL 파일 경로
+
+    Returns:
+        전체 데이터와 종별 그룹화된 데이터
+    """
     by_sp = {}
     rows = []
     for ex in read_jsonl(jsonl):
@@ -22,10 +28,20 @@ def group_by_species(jsonl):
     return rows, by_sp
 
 def load_meta(meta_path, emb_path):
-    with open(meta_path, "r", encoding="utf-8") as f:
-        items = json.load(f)
-    embs = np.load(emb_path)
-    assert len(items) == embs.shape[0]
+    """
+    메타데이터와 임베딩을 로드하는 함수
+
+    Args:
+        meta_path: 메타데이터 파일 경로
+        emb_path: 임베딩 파일 경로
+
+    Returns:
+        아이템 리스트와 임베딩 배열
+    """
+    items = load_json(meta_path)
+    embs = load_numpy(emb_path)
+    if len(items) != embs.shape[0]:
+        raise ValueError(f"아이템 개수({len(items)})와 임베딩 개수({embs.shape[0]})가 일치하지 않습니다.")
     return items, embs
 
 def mask_species(items):
@@ -64,20 +80,29 @@ def hitcount_at_k(gt_set, hits):
     return sum(1 for h in hits if h in gt_set)
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--jsonl", required=True)
-    ap.add_argument("--index", required=True)
-    ap.add_argument("--emb", required=True)
-    ap.add_argument("--meta", required=True)
-    ap.add_argument("--topk", type=int, default=30)
-    ap.add_argument("--model", default="openai/clip-vit-large-patch14-336")
-    ap.add_argument("--device", default="cuda:0")
-    ap.add_argument("--out", required=True)
+    ap = argparse.ArgumentParser(description="종별 검색 및 메트릭 평가")
+    ap.add_argument("--jsonl", required=True, help="입력 JSONL 파일")
+    ap.add_argument("--index", required=True, help="FAISS 인덱스 파일")
+    ap.add_argument("--emb", required=True, help="임베딩 파일")
+    ap.add_argument("--meta", required=True, help="메타데이터 파일")
+    ap.add_argument("--topk", type=int, default=30, help="Top-K 개수")
+    ap.add_argument("--model", default="openai/clip-vit-large-patch14-336", help="CLIP 모델 이름")
+    ap.add_argument("--device", default="auto", help="사용할 디바이스 (auto, cuda, cpu)")
+    ap.add_argument("--out", required=True, help="출력 결과 파일")
+    ap.add_argument("--log-level", default="INFO", help="로그 레벨")
     args = ap.parse_args()
+
+    # 로깅 레벨 설정
+    setup_logging(args.log_level)
+
+    # 입력 파일 검증
+    validate_file_exists(args.jsonl, "입력 JSONL 파일")
+    validate_file_exists(args.meta, "메타데이터 파일")
+    validate_file_exists(args.emb, "임베딩 파일")
 
     items, embs = load_meta(args.meta, args.emb)
     sp2idx = mask_species(items)
-    device = torch.device(args.device if torch.cuda.is_available() else "cpu")
+    device = torch.device(get_device(args.device))
     model = CLIPModel.from_pretrained(args.model).to(device)
     model.eval()
     proc = CLIPProcessor.from_pretrained(args.model)
@@ -125,11 +150,20 @@ def main():
             agg[k] += r["metrics"][k]
     for k in agg:
         agg[k] /= len(results)
-    print("Aggregate @{}:".format(K), agg)
 
+    print(f"종합 결과 @{K}:")
+    for k, v in agg.items():
+        print(f"  {k}: {format_number(v)}")
+
+    # 결과 저장
+    save_json(results, args.out.replace('.jsonl', '.json'))  # JSONL 대신 JSON으로 저장 변경
+
+    # JSONL 파일도 생성 (기존 호환성 유지)
     with open(args.out, "w", encoding="utf-8") as f:
         for r in results:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+    print(f"결과가 저장되었습니다: {args.out}")
 
 if __name__ == "__main__":
     main()

@@ -4,19 +4,44 @@ from tqdm import tqdm
 from collections import defaultdict
 from judge import exact_match
 from mllm_adapters import Qwen2VLAdapter, MockAdapter
+from utils import read_jsonl, load_json, load_retrieval, setup_logging, get_device, validate_file_exists, format_number
 
-def read_jsonl(p):
-    with open(p,'r',encoding='utf-8') as f:
-        for line in f:
-            line=line.strip()
-            if not line: continue
-            yield json.loads(line)
+# 로깅 설정
+setup_logging()
 
 def load_retrieval(retr_path):
-    return [json.loads(l) for l in open(retr_path, 'r', encoding='utf-8')]
+    """
+    검색 결과를 로드하는 함수
+
+    Args:
+        retr_path: 검색 결과 파일 경로
+
+    Returns:
+        검색 결과 리스트
+    """
+    results = []
+    for line in open(retr_path, 'r', encoding='utf-8'):
+        line = line.strip()
+        if not line:
+            continue
+        results.append(json.loads(line))
+    return results
 
 def build_items(meta_path):
-    return json.load(open(meta_path, 'r', encoding='utf-8'))
+    """
+    메타데이터를 로드하는 함수
+
+    Args:
+        meta_path: 메타데이터 파일 경로
+
+    Returns:
+        아이템 정보 딕셔너리 (species -> items)
+    """
+    items = load_json(meta_path)
+    sp2items = {}
+    for it in items:
+        sp2items.setdefault(it["species"], []).append(it)
+    return sp2items
 
 def run_zero_shot(adapter, question):
     return adapter.generate(question, [])
@@ -70,28 +95,35 @@ def acc_from_preds(preds, golds):
     return hits / len(preds) if preds else 0.0
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--jsonl", required=True)
-    ap.add_argument("--retr", required=True)
-    ap.add_argument("--meta", required=True)
-    ap.add_argument("--mllm", default="qwen2vl-2b-instruct")
-    ap.add_argument("--device", default="cuda:0")
-    ap.add_argument("--k-list", default="1,5,10,30")
-    ap.add_argument("--runs", type=int, default=5, help="GT-clue repetitions")
+    ap = argparse.ArgumentParser(description="RAG 생성 및 정확도 평가")
+    ap.add_argument("--jsonl", required=True, help="입력 JSONL 파일")
+    ap.add_argument("--retr", required=True, help="검색 결과 파일")
+    ap.add_argument("--meta", required=True, help="메타데이터 파일")
+    ap.add_argument("--mllm", default="qwen2vl-2b-instruct", help="사용할 MLLM 모델")
+    ap.add_argument("--device", default="auto", help="사용할 디바이스 (auto, cuda, cpu)")
+    ap.add_argument("--k-list", default="1,5,10,30", help="평가할 K 값 목록")
+    ap.add_argument("--runs", type=int, default=5, help="GT-clue 반복 횟수")
+    ap.add_argument("--log-level", default="INFO", help="로그 레벨")
     args = ap.parse_args()
 
+    # 로깅 레벨 설정
+    setup_logging(args.log_level)
+
+    # 입력 파일 검증
+    validate_file_exists(args.jsonl, "입력 JSONL 파일")
+    validate_file_exists(args.retr, "검색 결과 파일")
+    validate_file_exists(args.meta, "메타데이터 파일")
+
+    # 어댑터 설정
+    device = get_device(args.device)
     if args.mllm == "qwen2vl-2b-instruct":
-        adapter = Qwen2VLAdapter(device=args.device)
+        adapter = Qwen2VLAdapter(device=device)
     else:
         adapter = MockAdapter()
 
     ks = [int(x) for x in args.k_list.split(",")]
-    items = build_items(args.meta)
+    sp2items = build_items(args.meta)
     retrieval = load_retrieval(args.retr)
-
-    sp2items = {}
-    for it in items:
-        sp2items.setdefault(it["species"], []).append(it)
 
     metrics = defaultdict(float)
     count = 0
@@ -146,9 +178,12 @@ def main():
         denom = (AGT - B) if abs(AGT-B)>1e-8 else 1.0
         metrics[f"gCUE@{k}"] = (Ak - B)/denom
 
-    print("=== Aggregated Results ===")
+    print("=== 종합 결과 ===")
     for k,v in metrics.items():
-        print(f"{k}: {v:.4f}")
+        if k.startswith("gCUE"):
+            print(f"{k}: {format_number(v)}")
+        else:
+            print(f"{k}: {format_number(v)}")
 
 if __name__ == "__main__":
     main()
