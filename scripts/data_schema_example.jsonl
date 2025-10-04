@@ -1,1 +1,0 @@
-{"question": "Does Scarus ghobban show a blue dorsal fin?", "answers": ["yes", "blue dorsal fin present"], "species": "Scarus_ghobban", "images": [{"path": "train/02875_Scarus_ghobban/a.jpg", "label": 1}, {"path": "train/02875_Scarus_ghobban/b.jpg", "label": 0}, {"path": "train/02875_Scarus_ghobban/c.jpg", "label": 0}]}
