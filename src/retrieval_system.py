@@ -587,7 +587,7 @@ if __name__ == "__main__":
 
     # Load data
     queries = retrieval_system.load_data()
-    retrieval_system.queries = queries[:5]
+    # retrieval_system.queries = queries[:5]
 
     # Initialize retrievers
     retrieval_system.initialize_retrievers()
@@ -613,4 +613,3 @@ if __name__ == "__main__":
         rag_out = generate_answer_mllm("Qwen2.5-VL-7B-Instruct", first_query, retrieved_paths, "cuda")          
 
         print(rag_out)
-    # np.save("clip_image_embeddings.npy", retrieval_system.image_embeddings["CLIP"]["global"])
