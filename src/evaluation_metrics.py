@@ -1,6 +1,6 @@
 """
 Retrieval Evaluation Metrics Implementation
-Recall@k, NDCG@k, Hit@k, Hit Count@k 메트릭을 구현합니다.
+Recall@k, NDCG@k, Hit@k, Hit Count@k 메트릭을 구현 
 """
 
 import numpy as np

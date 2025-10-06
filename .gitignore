@@ -1,6 +1,6 @@
 /data/train
-/data/compressed
-data/train_subset.tar
+/results
+/mdrag
 /.vscode
 */__pycache__
 /__pycache__
@@ -8,8 +8,4 @@ data/train_subset.tar
 .env
 *.jsonl
 *.json 
-compress_folders.py
-CUDA_SETUP.md
-demo_cuda.py
-demo_mps.py
-test_cuda_setup.py 
+*.npy
