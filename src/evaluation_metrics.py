@@ -39,7 +39,7 @@ class RetrievalEvaluator:
         intersection = len(relevant_set.intersection(retrieved_set))
         recall = intersection / len(relevant_set)
 
-        return recall
+        return recall * 100
 
     def ndcg_at_k(
         self, retrieved_items: List[str], relevant_items: List[str], k: int
@@ -75,8 +75,8 @@ class RetrievalEvaluator:
         if idcg == 0:
             return 0.0
 
-        ndcg = dcg / idcg
-        return ndcg
+        ndcg = dcg / idcg 
+        return ndcg * 100
 
     def hit_at_k(
         self, retrieved_items: List[str], relevant_items: List[str], k: int
@@ -102,7 +102,7 @@ class RetrievalEvaluator:
         intersection = len(relevant_set.intersection(retrieved_set))
         hit = 1.0 if intersection > 0 else 0.0
 
-        return hit
+        return hit * 100
 
     def hit_count_at_k(
         self, retrieved_items: List[str], relevant_items: List[str], k: int
@@ -252,18 +252,18 @@ class RetrievalEvaluator:
             )
             all_results.append(query_results)
 
-            print(
-                f"Query {query_idx}: {len(relevant_items)} relevant items, "
-                f"Recall@5: {query_results['recall@5']:.4f}, "
-                f"NDCG@5: {query_results['ndcg@5']:.4f}"
-            )
+            # print(
+            #     f"Query {query_idx}: {len(relevant_items)} relevant items, "
+            #     f"Recall@5: {query_results['recall@5']:.4f}, "
+            #     f"NDCG@5: {query_results['ndcg@5']:.4f}"
+            # )
 
         # Calculate averages
         avg_results = {}
         for metric in all_results[0].keys():
             scores = [result[metric] for result in all_results]
             avg_results[metric] = np.mean(scores)
-            avg_results[f"{metric}_std"] = np.std(scores)
+            # avg_results[f"{metric}_std"] = np.std(scores)
 
         return avg_results
 

@@ -11,10 +11,11 @@ import numpy as np
 import matplotlib.pyplot as plt
 from tqdm import tqdm
 from typing import List, Dict
+from collections import defaultdict
 
 sys.path.append("src")
 
-from mllm import generate_answer_mllm
+from mllm import MLLM, LLMAsJudge
 from retrieval_system import RetrievalSystem
 from evaluation_metrics import RetrievalEvaluator, create_evaluation_report
 
@@ -25,91 +26,181 @@ def safe_numpy_load(path):
     except Exception as e:
         raise FileNotFoundError(f"Failed to load numpy file {path}: {e}")
 
-def run_rag_experiments(retrieval_system: RetrievalSystem,
-                        queries: List[Dict],
-                        retriever_name: str,
-                        output_dir: str,
-                        generation_models: List[str] = None,
-                        topk_list: List[int] = [1, 3, 5, 7, 10, 15, 20],
-                        repeat: int = 5):
-    """Run RAG-style generation experiments with several simple scenarios.
-
-    NOTE: This implementation uses a generation stub. Replace generate_answer_stub with real
-    model inference when you run on a machine with required libraries and GPUs.
+def run_rag_experiments(
+    retrieval_system: RetrievalSystem,
+    queries: list,
+    retriever_name: str,
+    output_dir: str,
+    generation_models: list[str],
+    k_values_rag: list[int] = [1,5,10] # 논문 Table 3의 k 값들 : [1, 3, 5, 7, 10, 15, 20]
+) -> dict:
     """
-    os.makedirs(output_dir, exist_ok=True)
-    if generation_models is None:
-        generation_models = ["stub-model"]
+    Visual-RAG 논문의 RAG (Retrieval-Augmented Generation) 실험을 실행합니다.
+    """
+    all_rag_results = defaultdict(dict)
+    judge = LLMAsJudge()
 
-    experiments = {}
-
+    # MLLM 모델 초기화
+    mllm_models = {}
     for model_name in generation_models:
-        experiments[model_name] = {
-            "zero_shot": [],
-            "gt_clue": {},
-            "non_clue": {},
-            "topk_retrieval": {},
-            "one_in_k": {}
+        mllm_models[model_name] = MLLM(model_name, retrieval_system.device)
+
+    # 쿼리 순회를 위한 tqdm
+    for q_idx, query_data in enumerate(tqdm(queries, desc="Running RAG Experiments")):
+        question = query_data["question"]
+        ground_truth_answer = query_data["answer"][0]
+        # ground_truth_paths는 'images' 딕셔너리에서 label이 1인 것을 추출
+        clue_image_paths = [
+            os.path.join(retrieval_system.data_path, "train", p)
+            for p, label in query_data["images"].items() if label == 1
+        ]
+        non_clue_image_paths = [
+            os.path.join(retrieval_system.data_path, "train", p)
+            for p, label in query_data["images"].items() if label == 0
+        ]
+
+        # 최소 하나의 clue 이미지는 존재한다고 가정 (논문 C2 제약조건)
+        if not clue_image_paths:
+            tqdm.write(f"Warning: Query {q_idx} has no clue images. Skipping RAG for this query.")
+            continue
+
+        for mllm_name, mllm in mllm_models.items():
+            query_results = all_rag_results[mllm_name].setdefault(q_idx, {})
+
+            # 1. Zero-shot (no image)
+            tqdm.write(f"  {mllm_name} - Zero-shot for Q{q_idx}")
+            zero_shot_answer = mllm.generate_answer(question, [])
+            zero_shot_score = judge.evaluate_answer(question, ground_truth_answer, zero_shot_answer)
+            query_results["zero_shot"] = {"answer": zero_shot_answer, "score": zero_shot_score}
+
+            # 2. GT clue (1 image)
+            # 논문 Section 5.3에 따라 5번의 run 평균을 낼 수 있지만, 여기선 단순화를 위해 1번 실행
+            tqdm.write(f"  {mllm_name} - GT clue (1 image) for Q{q_idx}")
+            single_gt_clue_image = random.choice(clue_image_paths) # 논문: 5 runs with different random clue image
+            gt_clue_answer = mllm.generate_answer(question, [single_gt_clue_image])
+            gt_clue_score = judge.evaluate_answer(question, ground_truth_answer, gt_clue_answer)
+            query_results["gt_clue"] = {"answer": gt_clue_answer, "score": gt_clue_score}
+
+            # 3. Non-clue (1 image)
+            tqdm.write(f"  {mllm_name} - Non-clue (1 image) for Q{q_idx}")
+            if non_clue_image_paths:
+                single_non_clue_image = random.choice(non_clue_image_paths)
+                non_clue_answer = mllm.generate_answer(question, [single_non_clue_image])
+                non_clue_score = judge.evaluate_answer(question, ground_truth_answer, non_clue_answer)
+            else:
+                non_clue_answer = "N/A (No non-clue images)"
+                non_clue_score = 0.0 # non-clue 이미지가 없으면 0점 처리
+            query_results["non_clue"] = {"answer": non_clue_answer, "score": non_clue_score}
+
+            # 4. Top-K Retrieval-Augmented Generation
+            query_results["top_k_rag"] = {}
+            for k_val in k_values_rag:
+                tqdm.write(f"  {mllm_name} - Top-K RAG (k={k_val}) for Q{q_idx}")
+                # retrieval_system의 search_within_species 함수를 통해 top-k 이미지를 가져오기
+                # 이전에 retriever_name으로 검색된 결과 활용
+                retrieved_images, _ = retrieval_system.search_within_species(
+                    retriever_name, question, q_idx, k=k_val
+                )
+                top_k_rag_answer = mllm.generate_answer(question, retrieved_images)
+                top_k_rag_score = judge.evaluate_answer(question, ground_truth_answer, top_k_rag_answer)
+                query_results["top_k_rag"][k_val] = {"answer": top_k_rag_answer, "score": top_k_rag_score}
+
+            # 5. One-in-K Augmented Generation (1 clue + k-1 non-clues)
+            query_results["one_in_k_rag"] = {}
+            for k_val in k_values_rag:
+                if k_val > 1 and len(non_clue_image_paths) < k_val - 1:
+                    tqdm.write(f"    Skipping 1-in-K RAG k={k_val}: Not enough non-clue images ({len(non_clue_image_paths)} available).")
+                    continue
+                tqdm.write(f"  {mllm_name} - One-in-K RAG (k={k_val}) for Q{q_idx}")
+
+                # 1개의 ground-truth clue 이미지 선택
+                chosen_clue = random.choice(clue_image_paths)
+                
+                # k-1개의 non-clue 이미지 선택 (충분한 non_clue가 있는 경우에만)
+                num_non_clues_needed = k_val - 1
+                if num_non_clues_needed > 0:
+                    chosen_non_clues = random.sample(non_clue_image_paths, min(num_non_clues_needed, len(non_clue_image_paths)))
+                else:
+                    chosen_non_clues = []
+
+                # 논문에 따라 clue 이미지를 맨 앞에 배치 (emulating perfect retrieval scenario)
+                one_in_k_images = [chosen_clue] + chosen_non_clues
+                # k_val이 1인 경우는 단일 clue 이미지와 동일
+                if k_val == 1:
+                    one_in_k_images = [chosen_clue]
+
+                one_in_k_rag_answer = mllm.generate_answer(question, one_in_k_images)
+                one_in_k_rag_score = judge.evaluate_answer(question, ground_truth_answer, one_in_k_rag_answer)
+                query_results["one_in_k_rag"][k_val] = {"answer": one_in_k_rag_answer, "score": one_in_k_rag_score}
+
+    # 최종 결과 집계 및 gCUE 계산
+    final_mllm_results = {}
+    for mllm_name in mllm_models.keys():
+        mllm_agg_results = {
+            "zero_shot_acc": [],
+            "gt_clue_acc": [],
+            "non_clue_acc": [],
+            "top_k_rag_acc": defaultdict(list),
+            "one_in_k_rag_acc": defaultdict(list),
+            "gCUE": defaultdict(list)
         }
 
-        for k in topk_list:
-            experiments[model_name]["topk_retrieval"][k] = []
-            experiments[model_name]["one_in_k"][k] = []
+        for q_idx in all_rag_results[mllm_name]:
+            query_data_results = all_rag_results[mllm_name][q_idx]
+            mllm_agg_results["zero_shot_acc"].append(query_data_results["zero_shot"]["score"])
+            mllm_agg_results["gt_clue_acc"].append(query_data_results["gt_clue"]["score"])
+            if "non_clue" in query_data_results:
+                mllm_agg_results["non_clue_acc"].append(query_data_results["non_clue"]["score"])
+            
+            for k_val in k_values_rag:
+                if k_val in query_data_results["top_k_rag"]:
+                    mllm_agg_results["top_k_rag_acc"][k_val].append(query_data_results["top_k_rag"][k_val]["score"])
+                if k_val in query_data_results["one_in_k_rag"]:
+                    mllm_agg_results["one_in_k_rag_acc"][k_val].append(query_data_results["one_in_k_rag"][k_val]["score"])
+        
+        # 평균 정확도 계산
+        avg_zero_shot = np.mean(mllm_agg_results["zero_shot_acc"])
+        avg_gt_clue = np.mean(mllm_agg_results["gt_clue_acc"])
+        avg_non_clue = np.mean(mllm_agg_results["non_clue_acc"]) if mllm_agg_results["non_clue_acc"] else 0.0
 
-        # GT clue / non-clue buckets keyed by k (we will sample inside loop)
-        for k in topk_list:
-            experiments[model_name]["gt_clue"][k] = []
-            experiments[model_name]["non_clue"][k] = []
+        avg_top_k_rag = {k: np.mean(v) for k, v in mllm_agg_results["top_k_rag_acc"].items()}
+        avg_one_in_k_rag = {k: np.mean(v) for k, v in mllm_agg_results["one_in_k_rag_acc"].items()}
 
-        # Iterate queries
-        for q_idx, q in enumerate(tqdm(queries, desc=f"RAG experiments ({model_name})")):
-            text_query = q["question"]
+        final_mllm_results[mllm_name] = {
+            "avg_zero_shot": avg_zero_shot,
+            "avg_gt_clue": avg_gt_clue,
+            "avg_non_clue": avg_non_clue,
+            "avg_top_k_rag": avg_top_k_rag,
+            "avg_one_in_k_rag": avg_one_in_k_rag,
+        }
 
-            # prepare ground-truth clues and non-clues as absolute paths
-            gt_paths = [os.path.join(retrieval_system.data_path, "train", p) for p, l in q["images"].items() if l == 1]
-            non_gt_paths = [os.path.join(retrieval_system.data_path, "train", p) for p, l in q["images"].items() if l == 0]
+        # gCUE 계산
+        # B(λ) = λAZ + (1 − λ)ANC. 논문에서는 λ = 0.5를 기본값으로 사용
+        lam = 0.5
+        B_lambda = lam * avg_zero_shot + (1 - lam) * avg_non_clue
+        
+        for k_val in k_values_rag:
+            if k_val in avg_one_in_k_rag and avg_gt_clue - B_lambda != 0:
+                gCUE_val = (avg_one_in_k_rag[k_val] - B_lambda) / (avg_gt_clue - B_lambda)
+                final_mllm_results[mllm_name]["gCUE"][k_val] = gCUE_val
+            else:
+                final_mllm_results[mllm_name]["gCUE"][k_val] = 0.0 # 또는 np.nan
 
-            # --- ZERO-SHOT ---
-            gen = generate_answer_mllm(model_name, text_query, [])
-            experiments[model_name]["zero_shot"].append({"q_idx": q_idx, "answer": gen})
+    # 결과 저장
+    output_filepath = os.path.join(output_dir, f"rag_results_summary_{retriever_name}.json")
+    with open(output_filepath, "w", encoding="utf-8") as f:
+        json.dump(final_mllm_results, f, ensure_ascii=False, indent=2)
 
-            # --- GT CLUE & NON-CLUE (single image) ---
-            if gt_paths:
-                for _ in range(repeat):
-                    chosen = random.choice(gt_paths)
-                    gen = generate_answer_mllm(model_name, text_query, [chosen])
-                    experiments[model_name]["gt_clue"][1].append({"q_idx": q_idx, "image": chosen, "answer": gen})
+    tqdm.write(f"RAG results saved to {output_filepath}")
 
-            if non_gt_paths:
-                for _ in range(repeat):
-                    chosen = random.choice(non_gt_paths)
-                    gen = generate_answer_mllm(model_name, text_query, [chosen])
-                    experiments[model_name]["non_clue"][1].append({"q_idx": q_idx, "image": chosen, "answer": gen})
+    # gCUE 플롯 생성 (논문 Fig 3)
+    gcue_data_for_plot = {}
+    for mllm_name, results in final_mllm_results.items():
+        gcue_data_for_plot[mllm_name] = {k: v for k, v in results["gCUE"].items()}
+    
+    plot_gcue_curve(gcue_data_for_plot, os.path.join(output_dir, f"gcue_curve_{retriever_name}.png"), title=f"gCUE Metric - {retriever_name}")
 
-            # --- TOP-K Retrieval Augmented Generation ---
-            # Use retrieval_system to get top-k images from global FAISS index
-            for k in topk_list:
-                retrieved_paths, scores = retrieval_system.search_global(retriever_name, text_query, k=k)
-                gen = generate_answer_mllm(model_name, text_query, retrieved_paths)
-                experiments[model_name]["topk_retrieval"][k].append({"q_idx": q_idx, "images": retrieved_paths, "scores": scores, "answer": gen})
-
-            # --- ONE-IN-K (1 GT clue + k-1 non-clues) ---
-            for k in topk_list:
-                if not gt_paths:
-                    continue
-                # choose one gt and k-1 random non-clues (if available)
-                chosen_gt = random.choice(gt_paths)
-                chosen_non = random.sample(non_gt_paths, k-1) if len(non_gt_paths) >= (k-1) and (k-1) > 0 else non_gt_paths[: (k-1)]
-                images_for_model = [chosen_gt] + chosen_non
-                gen = generate_answer_mllm(model_name, text_query, images_for_model)
-                experiments[model_name]["one_in_k"][k].append({"q_idx": q_idx, "images": images_for_model, "answer": gen})
-
-        # Save per-model experiments incrementally
-        with open(os.path.join(output_dir, f"rag_experiments_{model_name}.json"), "w", encoding="utf-8") as wf:
-            json.dump(experiments[model_name], wf, ensure_ascii=False, indent=2)
-
-    return experiments
-
+    return final_mllm_results
 
 def plot_recall_curve(metric_dict: Dict[str, List[float]], output_path: str, title: str = "Recall@K"):
     plt.figure()
@@ -124,16 +215,15 @@ def plot_recall_curve(metric_dict: Dict[str, List[float]], output_path: str, tit
     plt.tight_layout()
     plt.savefig(output_path)
     plt.close()
-
-
+ 
 def main():
     parser = argparse.ArgumentParser(description="Visual-RAG Retrieval System Evaluation")
     parser.add_argument("--data_path", type=str, default="data", help="Path to data directory")
     parser.add_argument(
         "--retrievers",
         nargs="+",
-        default=["CLIP", "BGE", "VLM2Vec"],
-        choices=["CLIP", "BGE", "VLM2Vec"],
+        default=["CLIP"], # ["CLIP", "BGE", "VLM2Vec"]
+        choices=["CLIP"],
         help="Retrievers to evaluate",
     )
     parser.add_argument(
@@ -148,6 +238,10 @@ def main():
     parser.add_argument("--use_gpu_faiss", action='store_true', help="Use GPU for FAISS if available")
 
     args = parser.parse_args()
+
+
+    all_retrieval_results = {}
+    all_rag_summary_results = {}
 
     # Set device
     device = "cuda" if args.device == "auto" and torch.cuda.is_available() else args.device
@@ -184,121 +278,52 @@ def main():
         try:
             # 1. 임베딩과 이미지 경로 불러오기
             print(f"Loading precomputed embeddings for {retriever_name}...")
-
-            # 중요: retrieval_system.image_embeddings와 image_paths 초기화
-            retrieval_system.image_embeddings[retriever_name] = {}
-            retrieval_system.image_paths[retriever_name] = {}
-
-            # --- 글로벌 임베딩 로드 ---
-            global_embeddings_file = os.path.join(args.data_path, f"{retriever_name.lower()}_global_image_embeddings.npy")
-            global_paths_file = os.path.join(args.data_path, f"{retriever_name.lower()}_global_image_paths.json")
-
-            if not os.path.exists(global_embeddings_file) or not os.path.exists(global_paths_file):
-                raise FileNotFoundError(f"Global embedding or paths file not found for {retriever_name}. Please run precomputation script first or ensure files exist.")
-
-            retrieval_system.image_embeddings[retriever_name]["global"] = safe_numpy_load(global_embeddings_file)
-            with open(global_paths_file, "r", encoding="utf-8") as f:
-                retrieval_system.image_paths[retriever_name]["global"] = json.load(f)
-
-            print(f"Loaded {len(retrieval_system.image_paths[retriever_name]['global'])} global embeddings.")
-
-            # --- 종별 임베딩 로드 ---
-            for q_idx in tqdm(range(len(retrieval_system.queries)), desc=f"Loading species-specific embeddings for {retriever_name}"):
-                # optional: skip logic removed; load what exists
-                species_embeddings_file = os.path.join(args.data_path, f"{retriever_name.lower()}_species_{q_idx}_embeddings.npy")
-                species_paths_file = os.path.join(args.data_path, f"{retriever_name.lower()}_species_{q_idx}_paths.json")
-
-                if os.path.exists(species_embeddings_file) and os.path.exists(species_paths_file):
-                    retrieval_system.image_embeddings[retriever_name][q_idx] = safe_numpy_load(species_embeddings_file)
-                    with open(species_paths_file, "r", encoding="utf-8") as f:
-                        retrieval_system.image_paths[retriever_name][q_idx] = json.load(f)
-                else:
-                    # If species-specific files are missing, fall back to global (or skip)
-                    retrieval_system.image_embeddings[retriever_name][q_idx] = retrieval_system.image_embeddings[retriever_name]["global"]
-                    retrieval_system.image_paths[retriever_name][q_idx] = retrieval_system.image_paths[retriever_name]["global"]
-
-            print(f"Loaded species-specific embeddings for {len(retrieval_system.queries)} queries.")
-
+            retrieval_system.load_embeddings_and_paths(retriever_name)
+            
             # 2. FAISS index 구축 (글로벌 인덱스)
             print(f"Building FAISS index for {retriever_name} (Global Index)...")
-            start_time = time.time()
-            embeddings_for_global_faiss = retrieval_system.image_embeddings[retriever_name]["global"].astype(np.float32)
-            dimension = embeddings_for_global_faiss.shape[1]
-
-            # normalize embeddings before building index
-            faiss.normalize_L2(embeddings_for_global_faiss)
-
-            index = faiss.IndexFlatIP(dimension)
-            if args.use_gpu_faiss and faiss.get_num_gpus() > 0:
-                res = faiss.StandardGpuResources()
-                gpu_index = faiss.index_cpu_to_gpu(res, 0, index)
-                gpu_index.add(embeddings_for_global_faiss)
-                built_index = gpu_index
-            else:
-                index.add(embeddings_for_global_faiss)
-                built_index = index
-
-            retrieval_system.faiss_indices[retriever_name] = built_index
-
-            indexing_time = time.time() - start_time
-            print(f"Global FAISS index built in {indexing_time:.2f} seconds with {built_index.ntotal} vectors.")
+            retrieval_system.build_faiss_index(retriever_name)
 
             # 평가 시작
             print(f"\n--- Evaluating {retriever_name} Retrieval Performance (within species) ---")
-            retrieval_evaluator = RetrievalEvaluator()
+            
+            # RetrievalEvaluator 인스턴스를 생성합니다.
+            evaluator = RetrievalEvaluator() 
+            
+            # evaluate_within_species 호출하여 모든 Retrieval 지표를 한 번에 계산합니다.
+            # 이 메서드는 내부적으로 모든 쿼리를 순회하며 개별 쿼리 지표를 계산하고 평균을 냅니다.
+            current_retrieval_metrics = evaluator.evaluate_within_species(
+                retrieval_system, retriever_name, args.k_values
+            )
 
-            # initialize accumulators
-            recall_at_k_acc = {k: [] for k in args.k_values}
-
-            for q_idx, query_data in enumerate(tqdm(retrieval_system.queries, desc=f"Evaluating {retriever_name} species-specific retrieval")):
-                text_query = query_data["question"]
-
-                ground_truth_paths = [os.path.join(args.data_path, "train", p) for p, label in query_data["images"].items() if label == 1]
-
-                for k_val in args.k_values:
-                    retrieved_paths, scores = retrieval_system.search_within_species(retriever_name, text_query, q_idx, k=k_val)
-
-                    # determine if any ground-truth path is in retrieved_paths
-                    hit = any(gt in retrieved_paths for gt in ground_truth_paths)
-                    recall_at_k_acc[k_val].append(1.0 if hit else 0.0)
-
-                    # let evaluator collect raw info (assumes API exists)
-                    try:
-                        retrieval_evaluator.add_result(q_idx=q_idx, retriever=retriever_name, k=k_val, retrieved=retrieved_paths, ground_truth=ground_truth_paths, scores=scores)
-                    except Exception:
-                        # if add_result not defined with that signature, skip silently
-                        pass
-
-            # compute averaged metrics
-            avg_recall_at_k = {k: float(np.mean(v)) if len(v) > 0 else 0.0 for k, v in recall_at_k_acc.items()}
-            all_results[retriever_name] = {
-                "avg_recall_at_k": avg_recall_at_k,
-                "num_queries": len(retrieval_system.queries)
+            # 모든 평가 지표와 쿼리 수를 all_retrieval_results에 저장합니다.
+            all_retrieval_results[retriever_name] = {
+                "num_queries": len(retrieval_system.queries),
+                **current_retrieval_metrics  
             }
 
             # Save intermediate results
             with open(os.path.join(args.output_dir, f"retrieval_results_{retriever_name}.json"), "w", encoding="utf-8") as wf:
-                json.dump(all_results[retriever_name], wf, ensure_ascii=False, indent=2)
+                json.dump(all_retrieval_results[retriever_name], wf, ensure_ascii=False, indent=2)
+  
+            # evaluator.print_evaluation_results(current_retrieval_metrics, retriever_name)
 
-            # Plot recall curve
-            ks_sorted = sorted(args.k_values)
-            recall_values = [avg_recall_at_k[k] for k in ks_sorted]
-            plot_recall_curve({retriever_name: recall_values}, os.path.join(args.output_dir, f"recall_curve_{retriever_name}.png"), title=f"Recall@K - {retriever_name}")
+            print(f"Retrieval evaluation for {retriever_name} completed.")
+            
+            # RAG experiments 
+            print(f"\n--- Running RAG (generation) experiments for {retriever_name} ---")
+            rag_out = run_rag_experiments(retrieval_system, retrieval_system.queries, retriever_name, args.output_dir, generation_models=["Qwen2.5-VL-7B-Instruct"])            
 
-            # RAG experiments (stubbed)
-            print(f"\n--- Running RAG (generation) experiments for {retriever_name} (stubs) ---")
-            rag_out = run_rag_experiments(retrieval_system, retrieval_system.queries, retriever_name, args.output_dir, generation_models=["stub-model"])            
+            # # optionally create a human-readable report
+            # try:
+            #     create_evaluation_report(all_results[retriever_name], os.path.join(args.output_dir, f"report_{retriever_name}.md"))
+            # except Exception:
+            #     # If helper not available, create a minimal report
+            #     with open(os.path.join(args.output_dir, f"report_{retriever_name}.md"), "w", encoding="utf-8") as rf:
+            #         rf.write(f"# Retrieval report for {retriever_name}\n\n")
+            #         rf.write(json.dumps(all_results[retriever_name], ensure_ascii=False, indent=2))
 
-            # optionally create a human-readable report
-            try:
-                create_evaluation_report(all_results[retriever_name], os.path.join(args.output_dir, f"report_{retriever_name}.md"))
-            except Exception:
-                # If helper not available, create a minimal report
-                with open(os.path.join(args.output_dir, f"report_{retriever_name}.md"), "w", encoding="utf-8") as rf:
-                    rf.write(f"# Retrieval report for {retriever_name}\n\n")
-                    rf.write(json.dumps(all_results[retriever_name], ensure_ascii=False, indent=2))
-
-            print(f"Finished processing {retriever_name}. Results saved to {args.output_dir}.")
+            # print(f"Finished processing {retriever_name}. Results saved to {args.output_dir}.")
 
         except Exception as e:
             print(f"Error processing {retriever_name}: {e}")
