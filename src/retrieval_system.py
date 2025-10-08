@@ -602,7 +602,7 @@ if __name__ == "__main__":
     # mllm
     mllm_models = MLLM("Qwen2.5-VL-7B-Instruct", retrieval_system.device)
 
-    # Example search
+    # Example search (쿼리 하나로만 추론 테스트)
     if queries:
         first_query = queries[0]
         print(f"Query: {first_query['question']}")

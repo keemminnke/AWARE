@@ -47,7 +47,7 @@ def main():
     retrieval_system.queries = all_queries
     print(f"Loaded {len(retrieval_system.queries)} queries for precomputation.")
 
-    # Initialize retrievers (모델 로딩) 
+    # Initialize retrievers  
     retrieval_system.initialize_retrievers()
 
     for retriever_name in args.retrievers:

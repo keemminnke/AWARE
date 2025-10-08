@@ -14,7 +14,6 @@ from typing import List, Dict
 from collections import defaultdict
 
 sys.path.append("src")
-
 from mllm import MLLM, LLMAsJudge
 from retrieval_system import RetrievalSystem
 from evaluation_metrics import RetrievalEvaluator, create_evaluation_report
@@ -44,8 +43,7 @@ def run_rag_experiments(
     mllm_models = {}
     for model_name in generation_models:
         mllm_models[model_name] = MLLM(model_name, retrieval_system.device)
-
-    # 쿼리 순회를 위한 tqdm
+ 
     for q_idx, query_data in enumerate(tqdm(queries, desc="Running RAG Experiments")):
         question = query_data["question"]
         ground_truth_answer = query_data["answer"][0]
@@ -174,8 +172,7 @@ def run_rag_experiments(
             "avg_one_in_k_rag": avg_one_in_k_rag,
         }
 
-        # gCUE 계산
-        # B(λ) = λAZ + (1 − λ)ANC. 논문에서는 λ = 0.5를 기본값으로 사용
+        # gCUE 계산 
         lam = 0.5
         B_lambda = lam * avg_zero_shot + (1 - lam) * avg_non_clue
         
@@ -299,7 +296,7 @@ def main():
             
             # RAG experiments 
             print(f"\n--- Running RAG (generation) experiments for {retriever_name} ---")
-            # rag_out = run_rag_experiments(retrieval_system, retrieval_system.queries, retriever_name, args.output_dir, generation_models=["Qwen2.5-VL-7B-Instruct"])            
+            rag_out = run_rag_experiments(retrieval_system, retrieval_system.queries, retriever_name, args.output_dir, generation_models=["Qwen2.5-VL-7B-Instruct"])            
 
         except Exception as e:
             print(f"Error processing {retriever_name}: {e}")
