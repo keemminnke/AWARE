@@ -35,7 +35,7 @@ def run_rag_experiments(
     k_values_rag: list[int] = [1,5,10] # 논문 Table 3의 k 값들 : [1, 3, 5, 7, 10, 15, 20]
 ) -> dict:
     """
-    Visual-RAG 논문의 RAG (Retrieval-Augmented Generation) 실험을 실행합니다.
+    Visual-RAG 논문의 RAG (Retrieval-Augmented Generation)
     """
     all_rag_results = defaultdict(dict)
     judge = LLMAsJudge()
@@ -201,20 +201,7 @@ def run_rag_experiments(
     plot_gcue_curve(gcue_data_for_plot, os.path.join(output_dir, f"gcue_curve_{retriever_name}.png"), title=f"gCUE Metric - {retriever_name}")
 
     return final_mllm_results
-
-def plot_recall_curve(metric_dict: Dict[str, List[float]], output_path: str, title: str = "Recall@K"):
-    plt.figure()
-    for label, values in metric_dict.items():
-        plt.plot(values, marker='o', label=label)
-
-    plt.xlabel('K index (corresponds to sorted k values)')
-    plt.ylabel('Recall')
-    plt.title(title)
-    plt.legend()
-    plt.grid(True)
-    plt.tight_layout()
-    plt.savefig(output_path)
-    plt.close()
+ 
  
 def main():
     parser = argparse.ArgumentParser(description="Visual-RAG Retrieval System Evaluation")
@@ -222,8 +209,8 @@ def main():
     parser.add_argument(
         "--retrievers",
         nargs="+",
-        default=["CLIP"], # ["CLIP", "BGE", "VLM2Vec"]
-        choices=["CLIP"],
+        default=["CLIP"], 
+        choices=["CLIP", "BGE", "VLM2Vec"],
         help="Retrievers to evaluate",
     )
     parser.add_argument(
@@ -238,7 +225,6 @@ def main():
     parser.add_argument("--use_gpu_faiss", action='store_true', help="Use GPU for FAISS if available")
 
     args = parser.parse_args()
-
 
     all_retrieval_results = {}
     all_rag_summary_results = {}
@@ -282,7 +268,8 @@ def main():
             
             # 2. FAISS index 구축 (글로벌 인덱스)
             print(f"Building FAISS index for {retriever_name} (Global Index)...")
-            retrieval_system.build_faiss_index(retriever_name)
+            # retrieval_system.build_faiss_index(retriever_name)
+            retrieval_system.load_faiss_index(retrieval_name, "data")
 
             # 평가 시작
             print(f"\n--- Evaluating {retriever_name} Retrieval Performance (within species) ---")
@@ -312,28 +299,12 @@ def main():
             
             # RAG experiments 
             print(f"\n--- Running RAG (generation) experiments for {retriever_name} ---")
-            rag_out = run_rag_experiments(retrieval_system, retrieval_system.queries, retriever_name, args.output_dir, generation_models=["Qwen2.5-VL-7B-Instruct"])            
-
-            # # optionally create a human-readable report
-            # try:
-            #     create_evaluation_report(all_results[retriever_name], os.path.join(args.output_dir, f"report_{retriever_name}.md"))
-            # except Exception:
-            #     # If helper not available, create a minimal report
-            #     with open(os.path.join(args.output_dir, f"report_{retriever_name}.md"), "w", encoding="utf-8") as rf:
-            #         rf.write(f"# Retrieval report for {retriever_name}\n\n")
-            #         rf.write(json.dumps(all_results[retriever_name], ensure_ascii=False, indent=2))
-
-            # print(f"Finished processing {retriever_name}. Results saved to {args.output_dir}.")
+            # rag_out = run_rag_experiments(retrieval_system, retrieval_system.queries, retriever_name, args.output_dir, generation_models=["Qwen2.5-VL-7B-Instruct"])            
 
         except Exception as e:
             print(f"Error processing {retriever_name}: {e}")
             continue
-
-    # Save all results summary
-    with open(os.path.join(args.output_dir, "all_retrieval_results_summary.json"), "w", encoding="utf-8") as wf:
-        json.dump(all_results, wf, ensure_ascii=False, indent=2)
-
-    print("All evaluations completed.")
+ 
 
 
 if __name__ == '__main__':

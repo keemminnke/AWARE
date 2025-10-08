@@ -337,8 +337,8 @@ class RetrievalSystem:
         """Initialize all three retriever models"""
         print("Initializing retriever models...")
         self.retrievers["CLIP"] = CLIPRetriever(self.device)
-        self.retrievers["BGE"] = BGERetriever(self.device)
-        self.retrievers["VLM2Vec"] = VLM2VecRetriever(self.device)
+        # self.retrievers["BGE"] = BGERetriever(self.device)
+        # self.retrievers["VLM2Vec"] = VLM2VecRetriever(self.device)
         print("All retriever models initialized!")
 
     def extract_image_embeddings(self, retriever_name: str, batch_size: int = 32):
@@ -359,7 +359,7 @@ class RetrievalSystem:
 
         global_all_embeddings_list = []
         global_all_paths_list = []
-        
+         
         # 모든 고유한 이미지 경로를 한 번에 수집하고 배치 인코딩
         all_unique_image_paths_in_dataset = set()
         for query_data in self.queries:
@@ -470,6 +470,43 @@ class RetrievalSystem:
         
         print(f"FAISS index built for {retriever_name} with {self.faiss_indices[retriever_name].ntotal} vectors.")
 
+
+    def save_faiss_index(self, retriever_name: str, output_dir: str):
+        """Save the built FAISS index to a file."""
+        if retriever_name not in self.faiss_indices or self.faiss_indices[retriever_name] is None:
+            print(f"Warning: No FAISS index found for {retriever_name}. Skipping save.")
+            return
+
+        index_file_path = os.path.join(output_dir, f"{retriever_name.lower()}_faiss_index.bin")
+        print(f"Saving FAISS index for {retriever_name} to {index_file_path}...")
+        
+        # GPU 인덱스인 경우 CPU로 다시 가져와서 저장해야 합니다.
+        if isinstance(self.faiss_indices[retriever_name], faiss.GpuIndex):
+            cpu_index = faiss.index_gpu_to_cpu(self.faiss_indices[retriever_name])
+            faiss.write_index(cpu_index, index_file_path)
+        else:
+            faiss.write_index(self.faiss_indices[retriever_name], index_file_path)
+        
+        print(f"FAISS index for {retriever_name} saved.")
+
+    def load_faiss_index(self, retriever_name: str, input_dir: str):
+        """Load a FAISS index from a file."""
+        index_file_path = os.path.join(input_dir, f"{retriever_name.lower()}_faiss_index.bin")
+        if not os.path.exists(index_file_path):
+            raise FileNotFoundError(f"FAISS index file not found for {retriever_name} at {index_file_path}. Please run precomputation first.")
+        
+        print(f"Loading FAISS index for {retriever_name} from {index_file_path}...")
+        index = faiss.read_index(index_file_path)
+        
+        if self.use_gpu_faiss and torch.cuda.is_available():
+            res = faiss.StandardGpuResources()
+            self.faiss_indices[retriever_name] = faiss.index_cpu_to_gpu(res, 0, index)
+        else:
+            self.faiss_indices[retriever_name] = index
+            
+        print(f"FAISS index for {retriever_name} loaded with {self.faiss_indices[retriever_name].ntotal} vectors.")
+
+
     def search_global(
         self, retriever_name: str, text_query: str, k: int = 5
     ) -> Tuple[List[str], np.ndarray]:
@@ -544,8 +581,10 @@ class RetrievalSystem:
         return retrieved_paths, actual_scores # scores[0] is 1D numpy array
 
 if __name__ == "__main__": 
+    from src.mllm import MLLM
 
     # Example usage
+    retrieval_name = "CLIP"
     retrieval_system = RetrievalSystem()
 
     # Load data
@@ -555,8 +594,13 @@ if __name__ == "__main__":
     retrieval_system.initialize_retrievers()
 
     # Extract embeddings for CLIP (as example)
-    retrieval_system.extract_image_embeddings("CLIP")
-    retrieval_system.build_faiss_index("CLIP")
+    # retrieval_system.extract_image_embeddings(retrieval_name)
+    retrieval_system.load_embeddings_and_paths(retrieval_name)
+    # retrieval_system.build_faiss_index("CLIP")
+    retrieval_system.load_faiss_index(retrieval_name, "data")
+
+    # mllm
+    mllm_models = MLLM("Qwen2.5-VL-7B-Instruct", retrieval_system.device)
 
     # Example search
     if queries:
@@ -564,14 +608,12 @@ if __name__ == "__main__":
         print(f"Query: {first_query['question']}")
 
         # Search within species
-        retrieved_paths, scores = retrieval_system.search_within_species(
-            "CLIP", first_query["question"], 0, k=5
-        )
+        retrieved_paths, scores = retrieval_system.search_within_species("CLIP", first_query["question"], 0, k=5)
 
         print(f"Retrieved {len(retrieved_paths)} images")
         for i, (path, score) in enumerate(zip(retrieved_paths, scores)):
             print(f"{i+1}. {path} (score: {score:.4f})")
 
-        rag_out = generate_answer_mllm("Qwen2.5-VL-7B-Instruct", first_query, retrieved_paths, "cuda")          
+        rag_out = mllm_models.generate_answer(first_query, retrieved_paths)         
 
         print(rag_out)

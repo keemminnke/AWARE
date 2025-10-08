@@ -25,7 +25,6 @@ def main():
     parser.add_argument("--output_dir", type=str, default="data", help="Directory to save precomputed embedding files. Default is 'data' folder.")
     parser.add_argument("--evaluate_all_queries", action="store_true", help="Process all queries instead of just a subset.")
 
-
     args = parser.parse_args()
 
     # Set device
@@ -45,11 +44,10 @@ def main():
     print("Loading full dataset for embedding extraction...")
     all_queries = retrieval_system.load_data()
 
-    retrieval_system.queries = all_queries 
+    retrieval_system.queries = all_queries
     print(f"Loaded {len(retrieval_system.queries)} queries for precomputation.")
 
-    # Initialize retrievers (모델 로딩)
-    print("Initializing retriever models...")
+    # Initialize retrievers (모델 로딩) 
     retrieval_system.initialize_retrievers()
 
     for retriever_name in args.retrievers:
@@ -94,7 +92,16 @@ def main():
                 else:
                     print(f"Warning: No species paths found for query_idx {q_idx}. Skipping path save for this query.")
                 num_species_saved += 1
+
         print(f"Species-specific embeddings and paths saved for {num_species_saved} queries.")
+
+        # 3. FAISS 인덱스 구축 및 저장 (시간이 오래 걸릴 수 있으므로 미리 해둠)
+        print(f"Building FAISS index for {retriever_name}...")
+        retrieval_system.build_faiss_index(retriever_name) # 인덱스 구축
+        retrieval_system.save_faiss_index(retriever_name, args.output_dir) # 구축된 인덱스 저장
+        print(f"FAISS index precomputation completed for {retriever_name}.")
+        
+    print("\nAll precomputation completed.")
         
     print(f"\n{'='*50}")
     print("All embedding precomputation and saving completed.")

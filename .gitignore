@@ -9,5 +9,5 @@
 *.jsonl
 *.json 
 *.npy
-
+*.bin
  

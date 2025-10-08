@@ -33,7 +33,7 @@ class MLLM:
         if self.model_name == "Qwen2.5-VL-7B-Instruct":
             try:
                 self.processor = AutoProcessor.from_pretrained("Qwen/Qwen2.5-VL-7B-Instruct", trust_remote_code=True)
-                self.model = AutoModelForVision2Seq.from_pretrained("Qwen/Qwen2.5-VL-7B-Instruct", trust_remote_code=True)
+                self.model = AutoModelForVision2Seq.from_pretrained("Qwen/Qwen2.5-VL-7B-Instruct", dtype=torch.float16, trust_remote_code=True) 
                 self.model.to(self.device)
                 self.model.eval()
             except Exception as e:
@@ -41,8 +41,7 @@ class MLLM:
                 raise
 
         elif self.model_name in ["GPT-4o", "Gemini-2.5-Pro", "Claude-Sonnet-4"]:
-            # API 모델은 여기서 초기화
-            # 사용하면 돈 들텐데..
+            # API 모델은 여기서 초기화 
             if self.model_name == "GPT-4o":
                 # openai.api_key = os.getenv("OPENAI_API_KEY")
                 # self.client = openai.OpenAI()
