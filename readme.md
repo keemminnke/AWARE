@@ -20,6 +20,9 @@
 └── 📄 requirements.txt
 ```
  
+1. `python src/embedding.py` CLIP 기반 사전 임베딩 & FAISS index 계산 및 저장
+2. `python src/retrieval_system.py` 추론 코드 (CLIP기반 RAG + 답변 생성까지)
+3. `python src/examples.py` CLIP 기반 RAG 평가 코드 
 
 <!-- pip install torch==2.2.2 torchvision==0.17.2 torchaudio==2.2.2 --index-url https://download.pytorch.org/whl/cu121 -->
 <!-- pip install --upgrade torchvision==0.23.0+cu128 --index-url https://download.pytorch.org/whl/cu128 -->
