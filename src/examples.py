@@ -266,7 +266,7 @@ def main():
             # 2. FAISS index 구축 (글로벌 인덱스)
             print(f"Building FAISS index for {retriever_name} (Global Index)...")
             # retrieval_system.build_faiss_index(retriever_name)
-            retrieval_system.load_faiss_index(retrieval_name, "data")
+            retrieval_system.load_faiss_index(retriever_name, "data")
 
             # 평가 시작
             print(f"\n--- Evaluating {retriever_name} Retrieval Performance (within species) ---")
@@ -294,9 +294,9 @@ def main():
 
             print(f"Retrieval evaluation for {retriever_name} completed.")
             
-            # RAG experiments 
+            # RAG experiments 주석 풀기
             print(f"\n--- Running RAG (generation) experiments for {retriever_name} ---")
-            rag_out = run_rag_experiments(retrieval_system, retrieval_system.queries, retriever_name, args.output_dir, generation_models=["Qwen2.5-VL-7B-Instruct"])            
+            # rag_out = run_rag_experiments(retrieval_system, retrieval_system.queries, retriever_name, args.output_dir, generation_models=["Qwen2.5-VL-7B-Instruct"])            
 
         except Exception as e:
             print(f"Error processing {retriever_name}: {e}")
