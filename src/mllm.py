@@ -90,30 +90,23 @@ class MLLM:
         self, question: str, image_paths: List[str], mode: str = "multi-image"
     ) -> str:
         """Generate answers to questions using the MLLM model"""
-        pil_images = []
-        for path in image_paths:
-            try:
+        if not image_paths:
+            msg_imgs = []
+        else:
+            pil_images = []
+            for path in image_paths:
                 img = Image.open(path).convert("RGB")
                 pil_images.append(img)
-            except FileNotFoundError:
-                print(f"Warning: Image not found at {path}. Skipping.")
-                continue
-            except Exception as e:
-                print(f"Error loading image {path}: {e}. Skipping.")
-                continue
+                msg_imgs = [{"type": "image", "image": img} for img in pil_images]
 
         if self.model_name == "Qwen2.5-VL-7B-Instruct":
 
-            if not pil_images and not question:
-                return (
-                    "Answer: I cannot generate an answer without a question or images."
-                )
             prompt = self._build_prompt(mode, question)
             messages = [
                 {
                     "role": "user",
                     "content": [
-                        *[{"type": "image", "image": img} for img in pil_images],
+                        *msg_imgs,
                         {"type": "text", "text": prompt},
                     ],
                 },
@@ -143,13 +136,13 @@ class MLLM:
 
             except Exception as e:
                 print(f"Error during Qwen2.5-VL generation: {e}")
-                return f"Answer: An error occurred during generation for {self.model_name}."
+                return f"Answer: I don't know."
 
         else:
             images_info = (
                 f"[{len(image_paths)} images]" if image_paths else "[no images]"
             )
-            return f"Answer: <UNIMPLEMENTED MLLM {self.model_name} {images_info}>: Generated response for query -> {question[:120]}..."
+            return f"Answer: I don't know."
 
 
 class LLMAsJudge:

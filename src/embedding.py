@@ -12,7 +12,7 @@ from typing import List, Dict
 from src.retrieval_system import RetrievalSystem
 
 
-def main():
+def get_args():
     parser = argparse.ArgumentParser(
         description="Precompute and Save Embeddings for Visual-RAG Retrievers"
     )
@@ -45,6 +45,11 @@ def main():
     )
 
     args = parser.parse_args()
+    return args
+
+
+def main():
+    args = get_args()
 
     # Set device
     device = (

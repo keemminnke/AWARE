@@ -9,11 +9,11 @@
 │   │   ├── ├── 🖼️ 004e563d-1aff-438d-b306-25497f7be650.jpg
 │   │   ├── ├── ...
 ├── 📁 src/
-│   ├── 🐍 embedding.py             : CLIP기반 사전 임베딩/FAISS index 계산 & 저장 ("BGE", "VLM2Vec" 기반 임베딩/index 계산 필요)
-│   ├── 🐍 metrics.py    : 평가 함수 구현 완료 (recall, ndcg, hit, hit_count @1,5,10,20,30)
-│   ├── 🐍 eval.py                  : CLIP 평가 1차 완료 / visual-rag 평가 진행중 
-│   ├── 🐍 mllm.py                  : 답변 생성(Qwen2.5-VL-7B-Instruct 모델)/평가 함수 (평가 함수는 구현중)
-│   └── 🐍 retrieval.py      : 추론 코드 1차 완료 (RAG-CLIP, Gen-Qwen2.5-VL-7B-Instruct 모델 사용)
+│   ├── 🐍 embedding.py    : CLIP기반 사전 임베딩/FAISS index 계산 & 저장 ("BGE", "VLM2Vec" 기반 임베딩/index 계산 필요)
+│   ├── 🐍 metrics.py      : 평가 함수 구현 완료 (recall, ndcg, hit, hit_count @1,5,10,20,30)
+│   ├── 🐍 eval.py         : CLIP 평가 1차 완료 / visual-rag 평가 진행중 
+│   ├── 🐍 mllm.py         : 답변 생성(Qwen2.5-VL-7B-Instruct 모델)/평가 함수 (평가 함수는 구현중)
+│   └── 🐍 retrieval.py    : 추론 코드 1차 완료 (RAG:CLIP, Gen:Qwen2.5-VL-7B-Instruct 모델 사용)
 ├── 🚫 .gitignore
 ├── 🐍 main.py
 ├── 📖 readme.md

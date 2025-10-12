@@ -19,6 +19,48 @@ from retrieval import RetrievalSystem
 from metrics import RetrievalEvaluator, create_evaluation_report
 
 
+def get_args():
+    parser = argparse.ArgumentParser(
+        description="Visual-RAG Retrieval System Evaluation"
+    )
+    parser.add_argument(
+        "--data_path", type=str, default="data", help="Path to data directory"
+    )
+    parser.add_argument(
+        "--retrievers",
+        nargs="+",
+        default=["CLIP"],
+        choices=["CLIP", "BGE", "VLM2Vec"],
+        help="Retrievers to evaluate",
+    )
+    parser.add_argument(
+        "--k_values",
+        nargs="+",
+        type=int,
+        default=[1, 5, 10, 20, 30],
+        help="K values for evaluation",
+    )
+    parser.add_argument(
+        "--task",
+        type=str,
+        default="table2",
+        choices=["table2", "table3"],
+        help="Which experiment to run",
+    )
+    parser.add_argument(
+        "--device", type=str, default="auto", help="Device to use (auto, cpu, cuda)"
+    )
+    parser.add_argument(
+        "--output_dir", type=str, default="results", help="Output directory for results"
+    )
+    parser.add_argument(
+        "--use_gpu_faiss", action="store_true", help="Use GPU for FAISS if available"
+    )
+    args = parser.parse_args()
+
+    return args
+
+
 def safe_numpy_load(path):
     try:
         return np.load(path)
@@ -170,6 +212,52 @@ def run_rag_experiments(
                     "score": float(np.mean(scores_1ik)),
                 }
 
+            # query_results["top_k_rag_dragin"] = {}
+            # for k_val_initial in k_values_rag:
+            #     # 1. 초기 검색
+            #     initial_retrieved_images, _ = retrieval_system.search_within_species(
+            #         retriever_name, question, q_idx, k=k_val_initial
+            #     )
+
+            #     # 2. MLLM의 1차 답변 시도
+            #     first_pass_answer = mllm.generate_answer(question, initial_retrieved_images)
+
+            #     # 3. RIND (정보 요구 사항 감지) - 새로운 텍스트 쿼리 생성
+            #     rind_prompt = f"Based on the question '{question}', your first pass answer '{first_pass_answer}', and the provided images, what specific visual information is still missing to give a complete answer? Generate 1-3 precise text search queries to find this missing visual information."
+
+            #     # MLLM이 스스로 쿼리를 생성하는 과정. (이때 이미지도 다시 전달하여 컨텍스트 유지)
+            #     generated_queries_raw_text = mllm.generate_answer(rind_prompt, initial_retrieved_images)
+
+            #     # 생성된 쿼리 텍스트를 파싱하여 리스트 생성. (예: 1. query_a, 2. query_b -> [query_a, query_b])
+            #     generated_queries_list = parse_generated_queries(generated_queries_raw_text) # parse_generated_queries는 별도 구현 필요
+
+            #     if generated_queries_list:
+            #         # 4. QFS (쿼리 융합 전략) - 생성된 쿼리 최적화
+            #         qfs_prompt = f"You generated these queries: {generated_queries_list}. Are any redundant? Can they be combined? Select or combine into 1-2 most effective queries."
+            #         optimized_queries_raw_text = mllm.generate_answer(qfs_prompt, []) # QFS는 텍스트만으로 가능
+            #         optimized_queries_list = parse_optimized_queries(optimized_queries_raw_text) # parse_optimized_queries는 별도 구현 필요
+            #     else:
+            #         optimized_queries_list = []
+
+            #     final_retrieved_images = list(initial_retrieved_images) # 초기 이미지 복사
+
+            #     # 5. 재검색 및 최종 답변 생성
+            #     for sub_query in optimized_queries_list:
+            #         # 각 최적화된 쿼리로 추가 이미지 검색 (k_val_sub: 각 sub_query당 추가 검색할 이미지 수)
+            #         k_val_sub = 3 # 예시: 각 서브 쿼리당 3개 이미지 추가 검색
+            #         new_retrieved_images, _ = retrieval_system.search_within_species(
+            #             retriever_name, sub_query, q_idx, k=k_val_sub
+            #         )
+            #         final_retrieved_images.extend(new_retrieved_images)
+
+            #     # 중복 이미지 제거 (set을 활용)
+            #     final_retrieved_images = list(set(final_retrieved_images))
+
+            #     # MLLM이 모든 이미지와 원래 질문을 바탕으로 최종 답변 생성
+            #     final_answer = mllm.generate_answer(question, final_retrieved_images)
+            #     final_score = judge.evaluate_answer(question, ground_truth_answer, final_answer)
+            #     query_results["top_k_rag_dragin"][f"{k_val_initial}_dragin"] = {"answer": final_answer, "score": final_score}
+
     # 집계(+ % 스케일 저장)
     final = {}
     for mllm_name in mllm_models.keys():
@@ -231,45 +319,7 @@ def run_rag_experiments(
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Visual-RAG Retrieval System Evaluation"
-    )
-    parser.add_argument(
-        "--data_path", type=str, default="data", help="Path to data directory"
-    )
-    parser.add_argument(
-        "--retrievers",
-        nargs="+",
-        default=["CLIP"],
-        choices=["CLIP", "BGE", "VLM2Vec"],
-        help="Retrievers to evaluate",
-    )
-    parser.add_argument(
-        "--k_values",
-        nargs="+",
-        type=int,
-        default=[1, 5, 10, 20, 30],
-        help="K values for evaluation",
-    )
-    parser.add_argument(
-        "--task",
-        type=str,
-        default="table2",
-        choices=["table2", "table3"],
-        help="Which experiment to run",
-    )
-    parser.add_argument(
-        "--device", type=str, default="auto", help="Device to use (auto, cpu, cuda)"
-    )
-    parser.add_argument(
-        "--output_dir", type=str, default="results", help="Output directory for results"
-    )
-    parser.add_argument(
-        "--use_gpu_faiss", action="store_true", help="Use GPU for FAISS if available"
-    )
-
-    args = parser.parse_args()
-
+    args = get_args()
     all_retrieval_results = {}
     all_rag_summary_results = {}
 

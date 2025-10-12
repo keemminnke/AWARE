@@ -1,7 +1,4 @@
-"""
-Visual-RAG Retrieval System Implementation
-세 가지 Dense Retriever 모델 (CLIP, BGE, VLM2Vec)을 구현하고 평가
-"""
+"""Visual-RAG Retrieval System Implementation (with CLIP)"""
 
 import os
 import json
