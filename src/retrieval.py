@@ -194,7 +194,7 @@ class RetrievalSystem:
 
         global_all_embeddings_list = []
         global_all_paths_list = []
- 
+
         all_unique_image_paths_in_dataset = set()
         for query_data in self.queries:
             for image_path_relative, _ in query_data["images"].items():
@@ -296,7 +296,6 @@ class RetrievalSystem:
                 with open(species_paths_file, "r", encoding="utf-8") as f:
                     self.image_paths[retriever_name][q_idx] = json.load(f)
             else:
-                # species-specific 파일이 없으면 오류 메시지를 출력하고, 기본 임베딩 (글로벌 또는 더미)으로 폴백
                 print(
                     f"Warning: Species-specific embeddings for query_idx {q_idx} not found. Falling back to global embeddings for this query."
                 )
