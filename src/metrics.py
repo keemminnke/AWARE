@@ -1,6 +1,6 @@
 """
 Retrieval Evaluation Metrics Implementation
-Recall@k, NDCG@k, Hit@k, Hit Count@k 메트릭을 구현 
+Recall@k, NDCG@k, Hit@k, Hit Count@k 메트릭을 구현
 """
 
 import numpy as np
@@ -75,7 +75,7 @@ class RetrievalEvaluator:
         if idcg == 0:
             return 0.0
 
-        ndcg = dcg / idcg 
+        ndcg = dcg / idcg
         return ndcg * 100
 
     def hit_at_k(
@@ -330,7 +330,7 @@ def create_evaluation_report(
 
 if __name__ == "__main__":
     # Example usage
-    from retrieval_system import RetrievalSystem
+    from retrieval import RetrievalSystem
 
     # Initialize system
     retrieval_system = RetrievalSystem()
