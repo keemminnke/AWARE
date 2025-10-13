@@ -30,7 +30,7 @@ def get_args():
         "--retrievers",
         nargs="+",
         default=["CLIP"],
-        choices=["CLIP", "BGE", "VLM2Vec"],
+        choices=["CLIP"],  # , "BGE", "VLM2Vec"
         help="Retrievers to evaluate",
     )
     parser.add_argument(
@@ -43,7 +43,7 @@ def get_args():
     parser.add_argument(
         "--task",
         type=str,
-        default="table2",
+        default="table3",
         choices=["table2", "table3"],
         help="Which experiment to run",
     )
@@ -73,12 +73,18 @@ def run_rag_experiments(
     queries: list,
     retriever_name: str,
     output_dir: str,
-    generation_models: list[str],
+    generation_models: list[str] = ["Qwen2.5-VL-7B-Instruct"],
     k_values_rag: list[int] = [
         1,
+        3,
         5,
+        7,
         10,
-    ],  # 논문 Table 3의 k 값들 : [1, 3, 5, 7, 10, 15, 20]
+        15,
+        20,
+    ],
+    repeats_gt=5,
+    repeats_one_in_k=5,
 ) -> dict:
     """
     Visual-RAG Table 3 재현:
@@ -90,7 +96,7 @@ def run_rag_experiments(
     """
     all_rag_results = defaultdict(dict)
     judge = LLMAsJudge(
-        judge_model_name="Qwen2.5-VL-7B-Instruct", device=retrieval_system.device
+        judge_model_name="openai/gpt-oss-120b", device=retrieval_system.device
     )
 
     # MLLM 모델 초기화
@@ -129,9 +135,7 @@ def run_rag_experiments(
 
             # 1. Zero-shot
             zero_shot_answer = mllm.generate_answer(question, [], mode="zero_shot")
-            zero_shot_score = judge.evaluate_answer(
-                question, ground_truth_answer, zero_shot_answer
-            )
+            zero_shot_score = judge.evaluate_answer(question, gt_list, zero_shot_answer)
             query_results["zero_shot"] = {
                 "answer": zero_shot_answer,
                 "score": zero_shot_score,
@@ -159,7 +163,7 @@ def run_rag_experiments(
                     question, [single_non_clue_image], mode="single_image_non_clue"
                 )
                 non_clue_score = judge.evaluate_answer(
-                    question, ground_truth_answer, non_clue_answer
+                    question, gt_list, non_clue_answer
                 )
             else:
                 non_clue_answer = "N/A (No non-clue images)"
@@ -178,7 +182,7 @@ def run_rag_experiments(
                 )
                 top_k_rag_answer = mllm.generate_answer(question, retrieved_images)
                 top_k_rag_score = judge.evaluate_answer(
-                    question, ground_truth_answer, top_k_rag_answer
+                    question, gt_list, top_k_rag_answer
                 )
                 query_results["top_k_rag"][k_val] = {
                     "answer": top_k_rag_answer,
@@ -193,6 +197,7 @@ def run_rag_experiments(
                         f"    Skip 1-in-k (k={k}): not enough non-clues ({len(non_clue_image_paths)})."
                     )
                     continue
+
                 scores_1ik, answers_1ik = [], []
                 for _ in range(repeats_one_in_k):
                     clue = random.choice(clue_image_paths)
@@ -211,52 +216,6 @@ def run_rag_experiments(
                     "answer": answers_1ik,
                     "score": float(np.mean(scores_1ik)),
                 }
-
-            # query_results["top_k_rag_dragin"] = {}
-            # for k_val_initial in k_values_rag:
-            #     # 1. 초기 검색
-            #     initial_retrieved_images, _ = retrieval_system.search_within_species(
-            #         retriever_name, question, q_idx, k=k_val_initial
-            #     )
-
-            #     # 2. MLLM의 1차 답변 시도
-            #     first_pass_answer = mllm.generate_answer(question, initial_retrieved_images)
-
-            #     # 3. RIND (정보 요구 사항 감지) - 새로운 텍스트 쿼리 생성
-            #     rind_prompt = f"Based on the question '{question}', your first pass answer '{first_pass_answer}', and the provided images, what specific visual information is still missing to give a complete answer? Generate 1-3 precise text search queries to find this missing visual information."
-
-            #     # MLLM이 스스로 쿼리를 생성하는 과정. (이때 이미지도 다시 전달하여 컨텍스트 유지)
-            #     generated_queries_raw_text = mllm.generate_answer(rind_prompt, initial_retrieved_images)
-
-            #     # 생성된 쿼리 텍스트를 파싱하여 리스트 생성. (예: 1. query_a, 2. query_b -> [query_a, query_b])
-            #     generated_queries_list = parse_generated_queries(generated_queries_raw_text) # parse_generated_queries는 별도 구현 필요
-
-            #     if generated_queries_list:
-            #         # 4. QFS (쿼리 융합 전략) - 생성된 쿼리 최적화
-            #         qfs_prompt = f"You generated these queries: {generated_queries_list}. Are any redundant? Can they be combined? Select or combine into 1-2 most effective queries."
-            #         optimized_queries_raw_text = mllm.generate_answer(qfs_prompt, []) # QFS는 텍스트만으로 가능
-            #         optimized_queries_list = parse_optimized_queries(optimized_queries_raw_text) # parse_optimized_queries는 별도 구현 필요
-            #     else:
-            #         optimized_queries_list = []
-
-            #     final_retrieved_images = list(initial_retrieved_images) # 초기 이미지 복사
-
-            #     # 5. 재검색 및 최종 답변 생성
-            #     for sub_query in optimized_queries_list:
-            #         # 각 최적화된 쿼리로 추가 이미지 검색 (k_val_sub: 각 sub_query당 추가 검색할 이미지 수)
-            #         k_val_sub = 3 # 예시: 각 서브 쿼리당 3개 이미지 추가 검색
-            #         new_retrieved_images, _ = retrieval_system.search_within_species(
-            #             retriever_name, sub_query, q_idx, k=k_val_sub
-            #         )
-            #         final_retrieved_images.extend(new_retrieved_images)
-
-            #     # 중복 이미지 제거 (set을 활용)
-            #     final_retrieved_images = list(set(final_retrieved_images))
-
-            #     # MLLM이 모든 이미지와 원래 질문을 바탕으로 최종 답변 생성
-            #     final_answer = mllm.generate_answer(question, final_retrieved_images)
-            #     final_score = judge.evaluate_answer(question, ground_truth_answer, final_answer)
-            #     query_results["top_k_rag_dragin"][f"{k_val_initial}_dragin"] = {"answer": final_answer, "score": final_score}
 
     # 집계(+ % 스케일 저장)
     final = {}
@@ -341,13 +300,16 @@ def main():
     rs = RetrievalSystem(data_path=args.data_path, device=device)
 
     queries = rs.load_data()
+
+    # evaluation sample queries 5
+    queries = queries[:5]
     rs.initialize_retrievers()
 
     # Evaluation results 저장
     all_results = {}
 
     for retriever_name in args.retrievers:
-        print(f"\n{'='*50}")
+        print(f"{'='*50}")
         print(f"Processing {retriever_name}")
         print(f"{'='*50}")
 
@@ -356,7 +318,7 @@ def main():
             rs.load_faiss_index(retriever_name, "data")
 
             if args.task == "table2":
-                print(f"\n--- [Table 2] Within-species Retrieval Evaluation ---")
+                print(f"--- [Table 2] Within-species Retrieval Evaluation ---")
 
                 evaluator = RetrievalEvaluator()
                 metrics = evaluator.evaluate_within_species(
@@ -386,8 +348,6 @@ def main():
                     args.output_dir,
                     generation_models=["Qwen2.5-VL-7B-Instruct"],
                     k_values_rag=args.k_values,
-                    repeats_gt=5,
-                    repeats_one_in_k=5,
                 )
                 out = os.path.join(
                     args.output_dir, f"rag_results_summary_{retriever_name}.json"

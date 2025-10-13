@@ -6,7 +6,12 @@ import torch.nn.functional as F
 
 from PIL import Image
 from typing import List, Dict, Tuple
-from transformers import AutoTokenizer, AutoModelForVision2Seq, AutoProcessor
+from transformers import (
+    AutoTokenizer,
+    AutoModelForVision2Seq,
+    AutoModelForCausalLM,
+    AutoProcessor,
+)
 
 
 class MLLM:
@@ -28,37 +33,28 @@ class MLLM:
         """load the MLLM model and associated processors"""
         print(f"Initializing MLLM: {self.model_name} on {self.device}...")
 
+        torch.cuda.empty_cache()
+        os.environ.setdefault(
+            "PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128,expandable_segments:True"
+        )
+
         if self.model_name == "Qwen2.5-VL-7B-Instruct":
             self.processor = AutoProcessor.from_pretrained(
                 "Qwen/Qwen2.5-VL-7B-Instruct", trust_remote_code=True
             )
             self.model = AutoModelForVision2Seq.from_pretrained(
                 "Qwen/Qwen2.5-VL-7B-Instruct",
-                dtype=torch.float16,
+                dtype=torch.bfloat16,  # torch.float16,
+                device_map="auto",  # GPU/CPU 자동 분할
+                offload_folder="offload",  # 일부 레이어를 CPU로
                 trust_remote_code=True,
-                # attn_implementation="eager",
             )
             self.model.to(self.device)
             self.model.eval()
 
-            # # attention 'eager' 강제 & SDPA 비활성
-            # try:
-            #     if hasattr(self.model, "set_default_attn_implementation"):
-            #         self.model.set_default_attn_implementation("eager")
-            #     if hasattr(self.model.config, "_attn_implementation"):
-            #         self.model.config._attn_implementation = "eager"
-            # except Exception as e:
-            #     print(f"[WARN] set_default_attn_implementation failed: {e}")
-
-            # try:
-            #     # 파일 상단 import된 torch, os 사용 (함수 내부 import 금지!)
-            #     torch.backends.cuda.enable_flash_sdp(False)
-            #     torch.backends.cuda.enable_mem_efficient_sdp(False)
-            #     torch.backends.cuda.enable_math_sdp(True)
-            #     os.environ["PYTORCH_SDP_BACKEND"] = "math"
-
-            # except Exception as e:
-            #     print(f"[WARN] disable SDPA backends failed: {e}")
+            torch.backends.cuda.enable_flash_sdp(False)
+            torch.backends.cuda.enable_mem_efficient_sdp(False)
+            torch.backends.cuda.enable_math_sdp(True)
 
         print(f"MLLM {self.model_name} loaded successfully!")
 
@@ -125,6 +121,8 @@ class MLLM:
                     outputs = self.model.generate(
                         **inputs, do_sample=False, max_new_tokens=256
                     )
+                    torch.cuda.empty_cache()
+                    torch.cuda.ipc_collect()
 
                 gen = self.processor.decode(outputs[0][inputs["input_ids"].shape[-1] :])
 
@@ -151,38 +149,27 @@ class LLMAsJudge:
     - 출력: SCORE: 0 | 0.5 | 1
     """
 
-    def __init__(self, judge_model_name="Qwen2.5-VL-7B-Instruct", device: str = "cuda"):
+    def __init__(self, judge_model_name="openai/gpt-oss-120b", device: str = "cuda"):
         self.judge_model_name = judge_model_name
         self.device = device
+
+        torch.cuda.empty_cache()
+        os.environ.setdefault(
+            "PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128,expandable_segments:True"
+        )
         print(f"Initializing LLM-as-Judge: {judge_model_name} on {device} ...")
 
-        self.processor = AutoProcessor.from_pretrained(
-            "Qwen/Qwen2.5-VL-7B-Instruct", trust_remote_code=True
-        )
-        self.model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            "Qwen/Qwen2.5-VL-7B-Instruct",
-            torch_dtype=torch.float16,
+        self.processor = AutoTokenizer.from_pretrained(judge_model_name)
+        self.model = AutoModelForCausalLM.from_pretrained(
+            judge_model_name,
+            dtype=torch.bfloat16,  # torch.float16,
             trust_remote_code=True,
-            attn_implementation="eager",
         ).to(self.device)
         self.model.eval()
 
-        # attention 'eager' 강제 & SDPA 비활성
-        try:
-            if hasattr(self.model, "set_default_attn_implementation"):
-                self.model.set_default_attn_implementation("eager")
-            if hasattr(self.model.config, "_attn_implementation"):
-                self.model.config._attn_implementation = "eager"
-        except Exception as e:
-            print(f"[WARN] set_default_attn_implementation failed: {e}")
-
-        try:
-            torch.backends.cuda.enable_flash_sdp(False)
-            torch.backends.cuda.enable_mem_efficient_sdp(False)
-            torch.backends.cuda.enable_math_sdp(True)
-            os.environ["PYTORCH_SDP_BACKEND"] = "math"
-        except Exception as e:
-            print(f"[WARN] disable SDPA backends failed: {e}")
+        torch.backends.cuda.enable_flash_sdp(False)
+        torch.backends.cuda.enable_mem_efficient_sdp(False)
+        torch.backends.cuda.enable_math_sdp(True)
 
         print("LLM-as-Judge loaded.")
 
@@ -213,6 +200,7 @@ class LLMAsJudge:
         messages = [
             {"role": "user", "content": [{"type": "text", "text": prompt_text}]}
         ]
+
         try:
             inputs = self.processor.apply_chat_template(
                 messages,
@@ -221,21 +209,28 @@ class LLMAsJudge:
                 return_dict=True,
                 return_tensors="pt",
             ).to(self.model.device)
+
             with torch.no_grad():
                 outputs = self.model.generate(
                     **inputs, do_sample=False, max_new_tokens=32
                 )
+                torch.cuda.empty_cache()
+                torch.cuda.ipc_collect()
+
             raw = self.processor.decode(
                 outputs[0][inputs["input_ids"].shape[-1] :]
             ).strip()
+
             raw = raw.replace("<|im_end|>", "").replace("<|endoftext|>", "").strip()
             m = re.search(
                 r"SCORE:\s*(1(?:\.0)?|0\.5|0(?:\.0)?)", raw, flags=re.IGNORECASE
             )
+
             if m:
                 val = float(m.group(1))
                 if val in (0.0, 0.5, 1.0):
                     return val
+
         except Exception as e:
             print(f"[Judge ERROR] {e}")
         return 0.0
