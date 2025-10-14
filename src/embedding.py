@@ -8,8 +8,7 @@ import numpy as np
 from tqdm import tqdm
 from typing import List, Dict
 
-
-from src.retrieval_system import RetrievalSystem
+from src.retrieval import RetrievalSystem
 
 
 def get_args():
