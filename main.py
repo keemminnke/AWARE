@@ -1,4 +1,4 @@
-"""dynamic visual-RAG inference"""
+"""Dynamic T2IR inference code"""
 
 from src.mllm import MLLM
 from src.retrieval import RetrievalSystem
@@ -22,7 +22,7 @@ if __name__ == "__main__":
 
     # Inference Code
     if queries:
-        first_query = queries[0]
+        first_query = queries[0] # one sample data
         print(f"Caption: {first_query['captions']}")
 
         retrieved_paths, scores = rt_system.search_global(
