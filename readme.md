@@ -1,4 +1,4 @@
-## T2IR+Dynamic Retrieval
+## T2IR + Dynamic Retrieval
 SKKU DataScienceComputing 
 
 ### Install 
@@ -26,6 +26,31 @@ $ ./dataset.bash <download_path> <venv_path>
 #### Examples
 ```
 $ ./dataset.bash ./data /home/work/Storage_yjl/DRAG/drag
+``` 
+
+#### Output
+```
+data/
+├── flickr/
+│   ├── flickr30k_images/
+│   └── results.csv
+├── mscoco/
+│   ├── annotations/
+│   ├── train2017/
+│   └── val2017/
+└── anno.json
+```
+#### Annotation Format
+`data/anno.json` 구조
+```
+{
+  "img_id": 0,
+  "img_path": "data/mscoco/val2017/000000397133.jpg",
+  "captions": [
+    "A man is in a kitchen making pizzas.",
+    "A table with pies being made and a person standing near a wall with pots and pans hanging on the wall."
+  ]
+}, ...
 ```
 
 ### Inference
@@ -42,8 +67,17 @@ $ python src/eval.py
 
 ### Directory tree
 ```
-├── 📁 data/ 
-├── 📁 src/
+ROOT
+├── data/  
+│   ├── flickr/
+│   │   ├── flickr30k_images/
+│   │   └── results.csv
+│   ├── mscoco/
+│   │   ├── annotations/
+│   │   ├── train2017/
+│   │   └── val2017/
+│   └── anno.json
+├── src/
 │   ├── dataset.py   
 │   ├── dynamic.py      
 │   ├── embedding.py    
@@ -56,4 +90,3 @@ $ python src/eval.py
 ├── readme.md
 └── requirements.txt
 ```
-

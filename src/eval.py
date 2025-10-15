@@ -61,7 +61,6 @@ def main():
     all_retrieval_results = {}
     all_rag_summary_results = {}
 
-    # Set device
     device = (
         "cuda" if args.device == "auto" and torch.cuda.is_available() else args.device
     )
@@ -71,10 +70,8 @@ def main():
 
     print(f"Using device: {device}")
 
-    # Create output directory
     os.makedirs(args.output_dir, exist_ok=True)
 
-    # Initialize retrieval system
     print("Initializing Visual-RAG Retrieval System...")
     rs = RetrievalSystem(data_path=args.data_path, device=device)
 
