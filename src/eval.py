@@ -11,14 +11,12 @@ import faiss
 import argparse
 import numpy as np
 import matplotlib.pyplot as plt
+
 from tqdm import tqdm
 from typing import List, Dict
 from collections import defaultdict
-
-sys.path.append("src")
-from mllm import MLLM, LLMAsJudge
-from retrieval import RetrievalSystem
-from metrics import RetrievalEvaluator, create_evaluation_report
+from src.retrieval import RetrievalSystem
+from src.metrics import RetrievalEvaluator, create_evaluation_report
 
 
 def get_args():

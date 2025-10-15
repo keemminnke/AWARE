@@ -64,6 +64,12 @@ $ python main.py
 ``` 
 $ python src/eval.py
 ```
+#### Output
+- `result/retrieval_results_CLIP.json`에 평가 결과 저장. (k = 1, 5, 10, 20, 30)
+    - `recall@k` : Recall at top-k 
+    - `ndcg@k` : Normalized Discounted Cumulative Gain at top-k
+    - `hit@k` : Hit rate at top-k
+    - `hit_count@k` : Number of hits at top-k 
 
 ### Directory tree
 ```

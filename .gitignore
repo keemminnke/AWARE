@@ -1,13 +1,10 @@
-/data/train
-/results
-/mdrag
 /.vscode
 */__pycache__
 /__pycache__
-.DS_Store
-.env
-*.jsonl
+.DS_Store  
 *.json 
 *.npy
 *.bin
-data/
+/data
+/results
+/mdrag
