@@ -1,29 +1,59 @@
+## T2IR+Dynamic Retrieval
+SKKU DataScienceComputing 
 
-구현중...
+### Install 
+python 3.10.12
+```
+$ conda activate <venv>
+$ pip install requirements.txt
+```
+#### torch error
+requirements로 설치 안될 경우, cuda 버전 확인하고 다운받기
+```
+$ pip install --upgrade torchvision==0.23.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+$ pip install --upgrade transformers
+```
 
+### Download Dataset & Build Embedding
+Using Dataset : MSCOCO 2017 train, Flickr30k
+```
+$ chmod +x ./dataset.bash
+$ ./dataset.bash <download_path> <venv_path>
+```
+`<download_path>`: 데이터셋 저장 경로 "./data"로 통일 <br>
+`<venv_path>`: 가상환경 경로
 
+#### Examples
+```
+$ ./dataset.bash ./data /home/work/Storage_yjl/DRAG/drag
+```
+
+### Inference
+- 동적 구현 필요
+``` 
+$ python main.py
+```
+
+### Evaluation
+- 동적 구현 필요
+``` 
+$ python src/eval.py
+```
+
+### Directory tree
 ```
 ├── 📁 data/ 
-│   ├── 📁 train/ 
-│   │   ├── 📁 00005_Animalia_..._riversi/
-│   │   ├── ├── 🖼️ 004e563d-1aff-438d-b306-25497f7be650.jpg
-│   │   ├── ├── ...
 ├── 📁 src/
-│   ├── 🐍 embedding.py    : CLIP기반 사전 임베딩/FAISS index 계산 & 저장 ("BGE", "VLM2Vec" 기반 임베딩/index 계산 필요)
-│   ├── 🐍 metrics.py      : 평가 함수 구현 완료 (recall, ndcg, hit, hit_count @1,5,10,20,30)
-│   ├── 🐍 eval.py         : CLIP 평가 1차 완료 / visual-rag 평가 진행중 
-│   ├── 🐍 mllm.py         : 답변 생성(Qwen2.5-VL-7B-Instruct 모델)/평가 함수 (평가 함수는 구현중)
-│   └── 🐍 retrieval.py    : 추론 코드 1차 완료 (RAG:CLIP, Gen:Qwen2.5-VL-7B-Instruct 모델 사용)
-├── 🚫 .gitignore
-├── 🐍 main.py
-├── 📖 readme.md
-└── 📄 requirements.txt
+│   ├── dataset.py   
+│   ├── dynamic.py      
+│   ├── embedding.py    
+│   ├── eval.py         
+│   ├── metrics.py      
+│   └── retrieval.py    
+├── .gitignore
+├── main.py
+├── dataset.bash
+├── readme.md
+└── requirements.txt
 ```
- 
-1. `python src/embedding.py` CLIP 기반 사전 임베딩 & FAISS index 계산 및 저장
-2. `python src/retrieval.py` 추론 코드 (CLIP기반 RAG + 답변 생성까지)
-3. `python src/eval.py`  RAG 평가 코드 
 
-<!-- pip install torch==2.2.2 torchvision==0.17.2 torchaudio==2.2.2 --index-url https://download.pytorch.org/whl/cu121 -->
-<!-- pip install --upgrade torchvision==0.23.0+cu128 --index-url https://download.pytorch.org/whl/cu128 -->
-<!-- pip install --upgrade transformers -->

@@ -155,15 +155,16 @@ class RetrievalSystem:
         self.faiss_indices: Dict[str, faiss.Index] = {}
 
     def load_data(self) -> List[Dict]:
-        """Load the Visual-RAG dataset"""
-        print("Loading Visual-RAG dataset...")
+        """Load the image-caption dataset"""
+        print("Loading image-caption dataset...")
         self.queries = []
 
-        with jsonlines.open(
-            os.path.join(self.data_path, "v2_anno.jsonl"), "r"
-        ) as reader:
-            for item in reader:
-                self.queries.append(item)
+        anno_path = os.path.join(self.data_path, "anno.json")
+        with open(anno_path, "r", encoding="utf-8") as f:
+            anno_data = json.load(f)
+
+        for data in anno_data:
+            self.queries.append(data)
 
         print(f"Loaded {len(self.queries)} queries")
         return self.queries
@@ -194,9 +195,7 @@ class RetrievalSystem:
 
         all_unique_image_paths_in_dataset = set()
         for query_data in self.queries:
-            for image_path_relative, _ in query_data["images"].items():
-                full_path = os.path.join(self.data_path, "train", image_path_relative)
-                all_unique_image_paths_in_dataset.add(full_path)
+            all_unique_image_paths_in_dataset.add(query_data["img_path"])
 
         all_unique_image_paths_list = sorted(list(all_unique_image_paths_in_dataset))
 
@@ -204,32 +203,6 @@ class RetrievalSystem:
             all_unique_image_paths_list, batch_size=batch_size
         )
 
-        path_to_embedding_map = {
-            path: unique_embeddings[i]
-            for i, path in enumerate(all_unique_image_paths_list)
-        }
-
-        for query_idx, query_data in enumerate(
-            tqdm(self.queries, desc=f"Processing queries with {retriever_name}")
-        ):
-            query_specific_embeddings_list = []
-            query_specific_paths_list = []
-
-            for image_path_relative, _ in query_data["images"].items():
-                full_path = os.path.join(self.data_path, "train", image_path_relative)
-                if full_path in path_to_embedding_map:
-                    query_specific_embeddings_list.append(
-                        path_to_embedding_map[full_path]
-                    )
-                    query_specific_paths_list.append(full_path)
-
-            if query_specific_embeddings_list:
-                self.image_embeddings[retriever_name][query_idx] = np.vstack(
-                    query_specific_embeddings_list
-                ).astype(np.float32)
-                self.image_paths[retriever_name][query_idx] = query_specific_paths_list
-
-        # 글로벌 임베딩
         self.image_embeddings[retriever_name]["global"] = unique_embeddings
         self.image_paths[retriever_name]["global"] = all_unique_image_paths_list
 
@@ -238,15 +211,12 @@ class RetrievalSystem:
         )
 
     def load_embeddings_and_paths(self, retriever_name):
-        """
-        Precomputed embeddings and paths from numpy/json files.
-        """
+        """Precomputed embeddings and paths from numpy/json files."""
         if retriever_name not in self.image_embeddings:
             self.image_embeddings[retriever_name] = {}
         if retriever_name not in self.image_paths:
             self.image_paths[retriever_name] = {}
 
-        # --- 글로벌 임베딩 로드 ---
         global_embeddings_file = os.path.join(
             self.data_path, f"{retriever_name.lower()}_global_image_embeddings.npy"
         )
@@ -271,42 +241,6 @@ class RetrievalSystem:
             f"Loaded {len(self.image_paths[retriever_name]['global'])} global embeddings for {retriever_name}."
         )
 
-        # --- 종별 임베딩 로드 ---
-        for q_idx in tqdm(
-            range(len(self.queries)),
-            desc=f"Loading species-specific embeddings for {retriever_name}",
-        ):
-            species_embeddings_file = os.path.join(
-                self.data_path,
-                f"{retriever_name.lower()}_species_{q_idx}_embeddings.npy",
-            )
-            species_paths_file = os.path.join(
-                self.data_path, f"{retriever_name.lower()}_species_{q_idx}_paths.json"
-            )
-
-            if os.path.exists(species_embeddings_file) and os.path.exists(
-                species_paths_file
-            ):
-                self.image_embeddings[retriever_name][q_idx] = safe_numpy_load(
-                    species_embeddings_file
-                )
-                with open(species_paths_file, "r", encoding="utf-8") as f:
-                    self.image_paths[retriever_name][q_idx] = json.load(f)
-            else:
-                print(
-                    f"Warning: Species-specific embeddings for query_idx {q_idx} not found. Falling back to global embeddings for this query."
-                )
-                self.image_embeddings[retriever_name][q_idx] = self.image_embeddings[
-                    retriever_name
-                ]["global"]
-                self.image_paths[retriever_name][q_idx] = self.image_paths[
-                    retriever_name
-                ]["global"]
-
-        print(
-            f"Loaded species-specific embeddings for {len(self.queries)} queries for {retriever_name}."
-        )
-
     def build_faiss_index(self, retriever_name: str):
         """Build FAISS index for a specific retriever using global embeddings."""
         print(f"Building FAISS index for {retriever_name} (Global Index)...")
@@ -322,10 +256,7 @@ class RetrievalSystem:
         embeddings = embeddings.astype(np.float32)
         dimension = embeddings.shape[1]
 
-        # Inner product for cosine similarity with L2-normalized vectors
         index_cpu = faiss.IndexFlatIP(dimension)
-
-        # Normalize embeddings *before* adding to index
         faiss.normalize_L2(embeddings)
 
         if self.use_gpu_faiss and torch.cuda.is_available():
@@ -411,89 +342,26 @@ class RetrievalSystem:
 
         return retrieved_paths, scores[0]
 
-    def search_within_species(
-        self, retriever_name: str, text_query: str, query_idx: int, k: int = 10
-    ) -> Tuple[List[str], np.ndarray]:
-        """
-        Search within a specific species corpus D_s(q) using dynamic FAISS index.
-        """
-        retriever = self.retrievers[retriever_name]
-
-        species_embeddings = self.image_embeddings[retriever_name].get(query_idx)
-        species_paths = self.image_paths[retriever_name].get(query_idx)
-
-        if species_embeddings is None or len(species_embeddings) == 0:
-            print(
-                f"No species embeddings found for query_idx {query_idx} with {retriever_name}. Returning empty results."
-            )
-            return [], np.array([])
-
-        if species_embeddings.dtype != np.float32:
-            species_embeddings = species_embeddings.astype(np.float32)
-
-        query_embedding_2d = retriever.encode_text(text_query)
-        faiss.normalize_L2(query_embedding_2d)
-
-        dimension = species_embeddings.shape[1]
-        temp_faiss_index_cpu = faiss.IndexFlatIP(dimension)
-
-        species_embeddings_normalized = np.copy(species_embeddings)
-        faiss.normalize_L2(species_embeddings_normalized)
-
-        if self.use_gpu_faiss and torch.cuda.is_available():
-            res = faiss.StandardGpuResources()
-            temp_faiss_index = faiss.index_cpu_to_gpu(res, 0, temp_faiss_index_cpu)
-        else:
-            temp_faiss_index = temp_faiss_index_cpu
-
-        temp_faiss_index.add(species_embeddings_normalized)
-        distances, indices = temp_faiss_index.search(query_embedding_2d, k)
-
-        top_k_indices_in_species_embeddings = indices[0]
-        actual_scores = distances[0]
-        retrieved_paths = [
-            species_paths[idx] for idx in top_k_indices_in_species_embeddings
-        ]
-
-        return retrieved_paths, actual_scores
-
 
 if __name__ == "__main__":
     from src.mllm import MLLM
 
-    # Example usage
     retrieval_name = "CLIP"
     retrieval_system = RetrievalSystem()
-
-    # Load data
     queries = retrieval_system.load_data()
-
-    # Initialize retrievers
     retrieval_system.initialize_retrievers()
 
-    # Extract embeddings for CLIP (as example)
     retrieval_system.load_embeddings_and_paths(retrieval_name)
     retrieval_system.load_faiss_index(retrieval_name, "data")
 
-    # mllm
-    mllm_models = MLLM("Qwen2.5-VL-7B-Instruct", retrieval_system.device)
-
-    # Example search (쿼리 하나로만 추론 테스트)
     if queries:
         first_query = queries[0]
         print(f"Query: {first_query['question']}")
 
-        # Search within species
-        retrieved_paths, scores = retrieval_system.search_within_species(
-            "CLIP", first_query["question"], 0, k=5
+        retrieved_paths, scores = retrieval_system.search_global(
+            "CLIP", first_query["question"], k=5
         )
 
         print(f"Retrieved {len(retrieved_paths)} images")
         for i, (path, score) in enumerate(zip(retrieved_paths, scores)):
             print(f"{i+1}. {path} (score: {score:.4f})")
-
-        for mode in ["zero_shot", "single_gt_clue", "multi-image"]:
-            rag_out = mllm_models.generate_answer(
-                first_query["question"], retrieved_paths, mode
-            )
-            print(f"{mode} -> {rag_out}")

@@ -216,7 +216,7 @@ class RetrievalEvaluator:
 
         return relevant_items
 
-    def evaluate_within_species(
+    def evaluate_global( # evaluate_within_species
         self,
         retrieval_system,
         retriever_name: str,
@@ -235,28 +235,22 @@ class RetrievalEvaluator:
         """
         all_results = []
 
-        for query_idx, query in enumerate(retrieval_system.queries):
-            # Get retrieved items for this query
-            retrieved_paths, scores = retrieval_system.search_within_species(
-                retriever_name, query["question"], query_idx, k=max(k_values)
+        for query_idx, query in enumerate(retrieval_system.queries): 
+
+            # -- global 성능 검증
+            retrieved_paths, scores = retrieval_system.search_global(
+                retriever_name, query["question"], k=max(k_values)
             )
 
-            # Get relevant items (label=1)
             relevant_items = self.get_relevant_items_from_labels(
-                query, retrieval_system.image_paths[retriever_name][query_idx]
+                query, retrieval_system.image_paths[retriever_name]["global"]
             )
 
             # Evaluate this query
             query_results = self.evaluate_single_query(
                 retrieved_paths, relevant_items, k_values
             )
-            all_results.append(query_results)
-
-            # print(
-            #     f"Query {query_idx}: {len(relevant_items)} relevant items, "
-            #     f"Recall@5: {query_results['recall@5']:.4f}, "
-            #     f"NDCG@5: {query_results['ndcg@5']:.4f}"
-            # )
+            all_results.append(query_results) 
 
         # Calculate averages
         avg_results = {}

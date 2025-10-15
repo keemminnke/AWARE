@@ -10,4 +10,4 @@
 *.json 
 *.npy
 *.bin
- 
+data/
