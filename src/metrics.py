@@ -208,6 +208,7 @@ class RetrievalEvaluator:
         """
         relevant_items = []
 
+        # TODO 평가방식 수정 필요
         for image_path, label in query_data["images"].items():
             if label == 1:  # Relevant items have label 1
                 full_path = os.path.join("data", "train", image_path)
@@ -216,7 +217,7 @@ class RetrievalEvaluator:
 
         return relevant_items
 
-    def evaluate_global( # evaluate_within_species
+    def evaluate_global(
         self,
         retrieval_system,
         retriever_name: str,
@@ -235,11 +236,13 @@ class RetrievalEvaluator:
         """
         all_results = []
 
-        for query_idx, query in enumerate(retrieval_system.queries): 
+        for _, query in enumerate(retrieval_system.queries):
 
             # -- global 성능 검증
             retrieved_paths, scores = retrieval_system.search_global(
-                retriever_name, query["question"], k=max(k_values)
+                retriever_name,
+                query["captions"][0],
+                k=max(k_values),  # TODO 캡션 첫 번째걸로 평가할건지?
             )
 
             relevant_items = self.get_relevant_items_from_labels(
@@ -250,7 +253,7 @@ class RetrievalEvaluator:
             query_results = self.evaluate_single_query(
                 retrieved_paths, relevant_items, k_values
             )
-            all_results.append(query_results) 
+            all_results.append(query_results)
 
         # Calculate averages
         avg_results = {}

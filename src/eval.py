@@ -21,9 +21,7 @@ from src.metrics import RetrievalEvaluator, create_evaluation_report
 
 
 def get_args():
-    parser = argparse.ArgumentParser(
-        description="Visual-RAG Retrieval System Evaluation"
-    )
+    parser = argparse.ArgumentParser(description="Dynamic T2IR System Evaluation")
     parser.add_argument(
         "--data_path", type=str, default="data", help="Path to data directory"
     )
@@ -71,13 +69,13 @@ def main():
 
     os.makedirs(args.output_dir, exist_ok=True)
 
-    print("Initializing Visual-RAG Retrieval System...")
+    print("Initializing Retrieval System...")
     rs = RetrievalSystem(data_path=args.data_path, device=device)
 
     queries = rs.load_data()
 
     # # evaluation sample queries 5
-    # queries = queries[:5]
+    queries = queries[:5]
     rs.initialize_retrievers()
 
     # Evaluation results 저장
@@ -92,7 +90,7 @@ def main():
             rs.load_embeddings_and_paths(retriever_name)
             rs.load_faiss_index(retriever_name, "data")
 
-            print(f"--- [Eval Table] Global Retrieval Evaluation ---")
+            print(f"--- [Eval Table] Retrieval Evaluation ---")
 
             evaluator = RetrievalEvaluator()
             metrics = evaluator.evaluate_global(rs, retriever_name, args.k_values)

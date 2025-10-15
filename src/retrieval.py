@@ -12,8 +12,8 @@ import torch.nn.functional as F
 
 warnings.filterwarnings("ignore")
 
-from tqdm import tqdm
 from PIL import Image
+from tqdm import tqdm
 from collections import defaultdict
 from typing import List, Dict, Tuple, Optional
 from transformers import AutoModel, AutoTokenizer, AutoProcessor
@@ -341,27 +341,3 @@ class RetrievalSystem:
         retrieved_paths = [all_paths[idx] for idx in indices[0]]
 
         return retrieved_paths, scores[0]
-
-
-if __name__ == "__main__":
-    from src.mllm import MLLM
-
-    retrieval_name = "CLIP"
-    retrieval_system = RetrievalSystem()
-    queries = retrieval_system.load_data()
-    retrieval_system.initialize_retrievers()
-
-    retrieval_system.load_embeddings_and_paths(retrieval_name)
-    retrieval_system.load_faiss_index(retrieval_name, "data")
-
-    if queries:
-        first_query = queries[0]
-        print(f"Query: {first_query['question']}")
-
-        retrieved_paths, scores = retrieval_system.search_global(
-            "CLIP", first_query["question"], k=5
-        )
-
-        print(f"Retrieved {len(retrieved_paths)} images")
-        for i, (path, score) in enumerate(zip(retrieved_paths, scores)):
-            print(f"{i+1}. {path} (score: {score:.4f})")

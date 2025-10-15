@@ -45,7 +45,7 @@ else
 fi
 unzip -n "$anno_dest" -d "$download_path/mscoco/"
 
-echo "=== 2. Flickr Dataset Download ==="
+echo "=== 2. Flickr Dataset Download ===" 
 if [ ! -f "$download_path/flickr/results.csv" ]; then
     python src/dataset.py \
         --task "download" \
@@ -53,6 +53,15 @@ if [ ! -f "$download_path/flickr/results.csv" ]; then
         --download_path "$download_path/flickr"
 else
     echo "Flickr dataset already exists, skip download"
+fi
+ 
+nested_folder="$download_path/flickr/flickr3k_images/flickr30k_images/flickr30k_images"
+parent_folder="$download_path/flickr/flickr3k_images/flickr30k_images"
+
+if [ -d "$nested_folder" ]; then
+    mv "$nested_folder"/* "$parent_folder/"
+    rm -rf "$nested_folder"
+    echo "Flattened nested flickr30k_images folder."
 fi
 
 echo "=== 3. Merge Annotation ==="

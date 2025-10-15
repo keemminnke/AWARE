@@ -49,9 +49,7 @@ def get_embedding(args):
     retrieval_system.initialize_retrievers()
 
     print(
-        f"""{'='*50}
-            Processing {args.retrievers} for embedding precomputation
-            {'='*50}"""
+        f"""{'='*50}\n Processing {args.retrievers} for embedding precomputation\n {'='*50}"""
     )
 
     retrieval_system.extract_image_embeddings(args.retrievers)

@@ -1,6 +1,5 @@
 """Dynamic T2IR inference code"""
 
-from src.mllm import MLLM
 from src.retrieval import RetrievalSystem
 
 
@@ -22,12 +21,10 @@ if __name__ == "__main__":
 
     # Inference Code
     if queries:
-        first_query = queries[0] # one sample data
-        print(f"Caption: {first_query['captions']}")
+        first_query = queries[0]["captions"][0]  # one sample data
+        print(f"Caption: {first_query}")
 
-        retrieved_paths, scores = rt_system.search_global(
-            "CLIP", first_query["captions"], k=5
-        )
+        retrieved_paths, scores = rt_system.search_global("CLIP", first_query, k=5)
 
         print(f"Retrieved {len(retrieved_paths)} images")
         for i, (path, score) in enumerate(zip(retrieved_paths, scores)):
