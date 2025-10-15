@@ -1,4 +1,4 @@
-"""Download Kaggle MS COCO dataset"""
+"""Download dataset"""
 
 import os
 import json

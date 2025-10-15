@@ -1,3 +1,5 @@
+"""Build Embedding code"""
+
 import os
 import sys
 import json

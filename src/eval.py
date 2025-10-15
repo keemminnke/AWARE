@@ -1,5 +1,6 @@
+"""Dynamic T2IR evaluation code"""
+
 #!/usr/bin/env python3
-# TODO : table3 구현 삭제
 
 import os
 import sys
@@ -30,7 +31,7 @@ def get_args():
         "--retrievers",
         nargs="+",
         default=["CLIP"],
-        choices=["CLIP"],  # , "BGE", "VLM2Vec"
+        choices=["CLIP"],
         help="Retrievers to evaluate",
     )
     parser.add_argument(
@@ -91,7 +92,7 @@ def main():
             rs.load_embeddings_and_paths(retriever_name)
             rs.load_faiss_index(retriever_name, "data")
 
-            print(f"--- [Table 2] Global Retrieval Evaluation ---")
+            print(f"--- [Eval Table] Global Retrieval Evaluation ---")
 
             evaluator = RetrievalEvaluator()
             metrics = evaluator.evaluate_global(rs, retriever_name, args.k_values)
@@ -108,7 +109,7 @@ def main():
                     ensure_ascii=False,
                     indent=2,
                 )
-            print(f"[Table 2] Saved to {save_fm}")
+            print(f"[Eval Table] Saved to {save_fm}")
 
         except Exception as e:
             print(f"Error processing {retriever_name}: {e}")

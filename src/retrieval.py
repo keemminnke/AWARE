@@ -1,4 +1,4 @@
-"""Visual-RAG Retrieval System Implementation (with CLIP)"""
+"""T2IR Implementation (with CLIP)"""
 
 import os
 import json
