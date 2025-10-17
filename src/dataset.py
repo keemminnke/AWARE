@@ -32,18 +32,19 @@ class DatasetDownloader:
 class MSCOCOLoader:
     """Loading MSCOCO Dataset (Image&Caption)"""
 
-    def __init__(self, data_dir="data/mscoco"):
+    def __init__(self, data_dir="data/mscoco", coco_files=["train2017"]):
         self.data_dir = data_dir
+        self.coco_files = coco_files
 
     def load(self):
         image_entries = []
+        json_files = []
         img_id = 0
 
-        json_files = [
-            f
-            for f in os.listdir(os.path.join(self.data_dir, "annotations"))
-            if f.startswith("captions_") and f.endswith(".json")
-        ]
+        for f in os.listdir(os.path.join(self.data_dir, "annotations")):
+            for version in self.coco_files:
+                if f.startswith(f"captions_{version}") and f.endswith(".json"):
+                    json_files.append(f)
 
         for file in json_files:
             file_path = os.path.join(self.data_dir, "annotations", file)
@@ -67,7 +68,12 @@ class MSCOCOLoader:
                     continue
 
                 image_entries.append(
-                    {"img_id": img_id, "img_path": img_path, "captions": captions}
+                    {
+                        "img_id": img_id,
+                        "img_path": img_path,
+                        "captions": captions,
+                        "dataset": "mscoco",
+                    }
                 )
                 img_id += 1
 
@@ -94,13 +100,15 @@ class FlickrLoader:
 
         image_entries = []
         for idx, row in grouped.iterrows():
+            img_path = os.path.join(
+                self.data_dir, "flickr30k_images", row["image_name"]
+            )
             image_entries.append(
                 {
                     "img_id": idx + self.start_idx,
-                    "img_path": os.path.join(
-                        self.data_dir, "flickr30k_images", row["image_name"]
-                    ),
+                    "img_path": img_path,
                     "captions": row["caption"],
+                    "dataset": "flickr",
                 }
             )
 
@@ -140,6 +148,13 @@ def get_args():
         "--task", type=str, default="download", choices=["download", "merge"]
     )
     parser.add_argument("--mscoco_path", type=str, default="data/mscoco")
+    parser.add_argument(
+        "--coco_files",
+        type=str,
+        nargs="+",
+        default=["train2017"],
+        choices=["train2017", "val2017"],
+    )
     parser.add_argument("--flickr_path", type=str, default="data/flickr")
     parser.add_argument("--output_path", type=str, default="data/anno.json")
 
@@ -160,7 +175,9 @@ if __name__ == "__main__":
         downloader.download()
 
     else:
-        mscoco_loader = MSCOCOLoader(data_dir=args.mscoco_path)
+        mscoco_loader = MSCOCOLoader(
+            data_dir=args.mscoco_path, coco_files=args.coco_files
+        )
         flickr_loader = FlickrLoader(data_dir=args.flickr_path)
 
         builder = DatasetBuilder(

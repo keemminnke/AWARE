@@ -74,8 +74,8 @@ def main():
 
     queries = rs.load_data()
 
-    # # evaluation sample queries 5
-    queries = queries[:5]
+    # evaluation sample queries 10
+    rs.queries = queries[:10]
     rs.initialize_retrievers()
 
     # Evaluation results 저장
@@ -91,10 +91,14 @@ def main():
             rs.load_faiss_index(retriever_name, "data")
 
             print(f"--- [Eval Table] Retrieval Evaluation ---")
-
             evaluator = RetrievalEvaluator()
             metrics = evaluator.evaluate_global(rs, retriever_name, args.k_values)
-            results = {"num_queries": len(rs.queries), **metrics}
+            results = {
+                "num_image": len(rs.queries),
+                "num_queries": len(rs.queries)
+                * 5,  # mscoco, flickr 데이터 모두 이미지당 5개의 쿼리 존재
+                **metrics,
+            }
             save_fm = f"retrieval_results_{retriever_name}.json"
             with open(
                 os.path.join(args.output_dir, save_fm),

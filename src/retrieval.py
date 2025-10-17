@@ -341,3 +341,24 @@ class RetrievalSystem:
         retrieved_paths = [all_paths[idx] for idx in indices[0]]
 
         return retrieved_paths, scores[0]
+
+    # # 검색 시 dataset 필터링 예시
+    # def search_by_dataset(
+    #     self, retriever_name: str, text_query: str, dataset_name: str, k: int = 5
+    # ):
+    #     query_emb = self.retrievers[retriever_name].encode_text(text_query)
+    #     faiss.normalize_L2(query_emb)
+
+    #     all_paths = self.image_paths[retriever_name]["global"]
+    #     all_embs = self.image_embeddings[retriever_name]["global"]
+
+    #     candidate_idx = [i for i, path in enumerate(all_paths) if dataset_name in path]
+    #     candidate_embs = all_embs[candidate_idx]
+
+    #     index = faiss.IndexFlatIP(candidate_embs.shape[1])
+    #     faiss.normalize_L2(candidate_embs)
+    #     index.add(candidate_embs)
+    #     scores, indices = index.search(query_emb, k)
+    #     retrieved_paths = [all_paths[candidate_idx[i]] for i in indices[0]]
+
+    #     return retrieved_paths, scores[0]

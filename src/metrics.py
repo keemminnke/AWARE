@@ -6,6 +6,7 @@ import os
 import json
 import numpy as np
 
+from tqdm import tqdm
 from typing import List, Dict
 
 
@@ -208,12 +209,9 @@ class RetrievalEvaluator:
         """
         relevant_items = []
 
-        # TODO 평가방식 수정 필요
-        for image_path, label in query_data["images"].items():
-            if label == 1:  # Relevant items have label 1
-                full_path = os.path.join("data", "train", image_path)
-                if full_path in image_paths:
-                    relevant_items.append(full_path)
+        full_path = query_data["img_path"]
+        if full_path in image_paths:
+            relevant_items.append(full_path)
 
         return relevant_items
 
@@ -236,24 +234,25 @@ class RetrievalEvaluator:
         """
         all_results = []
 
-        for _, query in enumerate(retrieval_system.queries):
+        for i in tqdm(range(0, len(retrieval_system.queries))):
+            data = retrieval_system.queries[i]
 
-            # -- global 성능 검증
-            retrieved_paths, scores = retrieval_system.search_global(
-                retriever_name,
-                query["captions"][0],
-                k=max(k_values),  # TODO 캡션 첫 번째걸로 평가할건지?
-            )
+            for query in data["captions"]:
 
-            relevant_items = self.get_relevant_items_from_labels(
-                query, retrieval_system.image_paths[retriever_name]["global"]
-            )
+                retrieved_paths, scores = retrieval_system.search_global(
+                    retriever_name,
+                    query,
+                    k=max(k_values),
+                )
 
-            # Evaluate this query
-            query_results = self.evaluate_single_query(
-                retrieved_paths, relevant_items, k_values
-            )
-            all_results.append(query_results)
+                relevant_items = self.get_relevant_items_from_labels(
+                    data, retrieval_system.image_paths[retriever_name]["global"]
+                )
+
+                query_results = self.evaluate_single_query(
+                    retrieved_paths, relevant_items, k_values
+                )
+                all_results.append(query_results)
 
         # Calculate averages
         avg_results = {}
@@ -314,36 +313,13 @@ def create_evaluation_report(
     for retriever_name in retriever_names:
         if retriever_name in retrieval_system.retrievers:
             print(f"\nEvaluating {retriever_name}...")
-            results = evaluator.evaluate_within_species(
-                retrieval_system, retriever_name
+            results = evaluator.evaluate_global(
+                retrieval_system, retriever_name, k_values
             )
+
             all_results[retriever_name] = results
             evaluator.print_evaluation_results(results, retriever_name)
         else:
             print(f"Retriever {retriever_name} not found!")
 
     return all_results
-
-
-if __name__ == "__main__":
-    # Example usage
-    from retrieval import RetrievalSystem
-
-    # Initialize system
-    retrieval_system = RetrievalSystem()
-    retrieval_system.load_data()
-    retrieval_system.initialize_retrievers()
-
-    # Extract embeddings and build indices
-    for retriever_name in ["CLIP"]:  # Start with CLIP only for testing
-        retrieval_system.extract_image_embeddings(retriever_name)
-        retrieval_system.build_faiss_index(retriever_name)
-
-    # Evaluate
-    results = create_evaluation_report(retrieval_system, ["CLIP"])
-
-    # Save results
-    import json
-
-    with open("evaluation_results.json", "w") as f:
-        json.dump(results, f, indent=2)
