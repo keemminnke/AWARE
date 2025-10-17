@@ -16,7 +16,7 @@ def initialize(retrieval_name: str, output_path: str):
 
 
 if __name__ == "__main__":
-    retrieval_name, output_path = "CLIP", "data"
+    retrieval_name, dataset, output_path = "CLIP", "mscoco", "data"
     queries, rt_system = initialize(retrieval_name, output_path)
 
     # Inference Code
@@ -24,7 +24,10 @@ if __name__ == "__main__":
         first_query = queries[0]["captions"][0]  # one sample data
         print(f"Caption: {first_query}")
 
-        retrieved_paths, scores = rt_system.search_global("CLIP", first_query, k=5)
+        # retrieved_paths, scores = rt_system.search_global("CLIP", first_query, k=5)
+        retrieved_paths, scores = rt_system.search_by_dataset(
+            "CLIP", first_query, dataset, k=5
+        )
 
         print(f"Retrieved {len(retrieved_paths)} images")
         for i, (path, score) in enumerate(zip(retrieved_paths, scores)):

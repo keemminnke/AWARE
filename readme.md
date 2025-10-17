@@ -1,4 +1,4 @@
-## T2IR + Dynamic Retrieval
+## T2IR
 SKKU DataScienceComputing 
 
 ### Install 
@@ -7,11 +7,14 @@ python 3.10.12
 $ conda activate <venv>
 $ pip install requirements.txt
 ```
-#### torch error
-requirements로 설치 안될 경우, cuda 버전 확인하고 다운받기
+#### install torch 
 ```
 $ pip install --upgrade torchvision==0.23.0+cu128 --index-url https://download.pytorch.org/whl/cu128
 $ pip install --upgrade transformers
+```
+### install clip 
+```
+pip install git+https://github.com/openai/CLIP.git
 ```
 
 ### Download Dataset & Build Embedding
@@ -53,23 +56,44 @@ data/
 }, ...
 ```
 
-### Inference
-- 동적 구현 필요
+### Inference 
 ``` 
 $ python main.py
 ```
+#### Output
 
-### Evaluation
-- 동적 구현 필요
+
+### Evaluation 
+evaluate mscoco dataset
 ``` 
-$ python src/eval.py
+$ python src/eval.py --dataset mscoco --n_sample 10
+```
+
+evaluate flickr dataset
+``` 
+$ python src/eval.py --dataset flickr --n_sample 10
 ```
 #### Output
-- `result/retrieval_results_CLIP.json`에 평가 결과 저장. (k = 1, 5, 10, 20, 30)
+- `result/retrieval_results_CLIP_{dataset}.json`에 평가 결과 저장. (k = 1, 5, 10, 20, 30)
     - `recall@k` : Recall at top-k 
     - `ndcg@k` : Normalized Discounted Cumulative Gain at top-k
     - `hit@k` : Hit rate at top-k
     - `hit_count@k` : Number of hits at top-k 
+``` 
+=== Evaluated mscoco 5 dataset ===
++-----------+-------+---------+---------+---------+---------+
+| Metric    |    @1 |      @5 |     @10 |     @20 |     @30 |
++===========+=======+=========+=========+=========+=========+
+| recall    | 32    | 40      | 60      | 72      | 72      |
++-----------+-------+---------+---------+---------+---------+
+| ndcg      | 32    | 36.0711 | 42.4853 | 45.6109 | 45.6109 |
++-----------+-------+---------+---------+---------+---------+
+| hit       | 32    | 40      | 60      | 72      | 72      |
++-----------+-------+---------+---------+---------+---------+
+| hit_count |  0.32 |  0.4    |  0.6    |  0.72   |  0.72   |
++-----------+-------+---------+---------+---------+---------+
+[Eval Table] Saved to retrieval_results_CLIP_mscoco.json
+```
 
 ### Directory tree
 ```

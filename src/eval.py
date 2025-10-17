@@ -11,13 +11,14 @@ import torch
 import faiss
 import argparse
 import numpy as np
+from tabulate import tabulate
 import matplotlib.pyplot as plt
 
 from tqdm import tqdm
 from typing import List, Dict
 from collections import defaultdict
 from src.retrieval import RetrievalSystem
-from src.metrics import RetrievalEvaluator, create_evaluation_report
+from src.metrics import RetrievalEvaluator
 
 
 def get_args():
@@ -29,8 +30,17 @@ def get_args():
         "--retrievers",
         nargs="+",
         default=["CLIP"],
-        choices=["CLIP"],
         help="Retrievers to evaluate",
+    )
+    parser.add_argument(
+        "--n_sample",
+        default=5,
+        help="sample count for evaluation",
+    )
+    parser.add_argument(
+        "--dataset",
+        default="mscoco",
+        help="mscoco or flikr",
     )
     parser.add_argument(
         "--k_values",
@@ -55,6 +65,7 @@ def get_args():
 
 def main():
     args = get_args()
+    all_results = {}
     all_retrieval_results = {}
     all_rag_summary_results = {}
 
@@ -66,20 +77,20 @@ def main():
         device = "cpu"
 
     print(f"Using device: {device}")
-
     os.makedirs(args.output_dir, exist_ok=True)
 
     print("Initializing Retrieval System...")
     rs = RetrievalSystem(data_path=args.data_path, device=device)
 
-    queries = rs.load_data()
+    all_queries = rs.load_data()
+    data_queries = [item for item in all_queries if item["dataset"] == args.dataset]
 
-    # # evaluation sample queries 5
-    queries = queries[:5]
+    if args.n_sample == None:
+        rs.queries = data_queries
+    else:
+        rs.queries = data_queries[: args.n_sample]
+
     rs.initialize_retrievers()
-
-    # Evaluation results 저장
-    all_results = {}
 
     for retriever_name in args.retrievers:
         print(f"{'='*50}")
@@ -91,11 +102,17 @@ def main():
             rs.load_faiss_index(retriever_name, "data")
 
             print(f"--- [Eval Table] Retrieval Evaluation ---")
-
             evaluator = RetrievalEvaluator()
-            metrics = evaluator.evaluate_global(rs, retriever_name, args.k_values)
-            results = {"num_queries": len(rs.queries), **metrics}
-            save_fm = f"retrieval_results_{retriever_name}.json"
+            metrics = evaluator.evaluate_global(
+                rs, retriever_name, args.dataset, args.k_values
+            )
+            results = {
+                "num_images": len(rs.queries),
+                "num_queries": len(rs.queries) * 5,
+                **metrics,
+            }
+
+            save_fm = f"retrieval_results_{retriever_name}_{args.dataset}.json"
             with open(
                 os.path.join(args.output_dir, save_fm),
                 "w",

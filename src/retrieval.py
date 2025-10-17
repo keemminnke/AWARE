@@ -6,7 +6,6 @@ import torch
 import clip
 import faiss
 import warnings
-import jsonlines
 import numpy as np
 import torch.nn.functional as F
 
@@ -331,13 +330,48 @@ class RetrievalSystem:
                 f"FAISS index for {retriever_name} is not built or is None."
             )
 
-        query_embedding_2d = self.retrievers[retriever_name].encode_text(text_query)
-        faiss.normalize_L2(query_embedding_2d)
+        query_emb = self.retrievers[retriever_name].encode_text(text_query)
+        faiss.normalize_L2(query_emb)
 
         index = self.faiss_indices[retriever_name]
-        scores, indices = index.search(query_embedding_2d, k)
+        scores, indices = index.search(query_emb, k)
 
         all_paths = self.image_paths[retriever_name]["global"]
         retrieved_paths = [all_paths[idx] for idx in indices[0]]
 
         return retrieved_paths, scores[0]
+
+    def search_by_dataset(
+        self, retriever_name: str, text_query: str, dataset_name: str, k: int = 5
+    ) -> Tuple[List[str], np.ndarray]:
+        """Search only among images belonging to a specific dataset without creating a new FAISS index."""
+        if (
+            retriever_name not in self.faiss_indices
+            or self.faiss_indices[retriever_name] is None
+        ):
+            raise ValueError(
+                f"FAISS index for {retriever_name} is not built or is None."
+            )
+
+        query_emb = self.retrievers[retriever_name].encode_text(text_query)
+        faiss.normalize_L2(query_emb)
+
+        all_paths = self.image_paths[retriever_name]["global"]
+
+        candidate_idx = [i for i, path in enumerate(all_paths) if dataset_name in path]
+        if not candidate_idx:
+            return [], np.array([])
+
+        candidate_embs = self.image_embeddings[retriever_name]["global"][candidate_idx]
+
+        dimension = candidate_embs.shape[1]
+        index = faiss.IndexFlatIP(dimension)
+        faiss.normalize_L2(candidate_embs)
+        index.add(candidate_embs)
+
+        scores, indices = index.search(query_emb, k)
+
+        retrieved_paths = [all_paths[candidate_idx[i]] for i in indices[0]]
+        retrieved_scores = np.array([scores[0][i] for i in range(len(indices[0]))])
+
+        return retrieved_paths, retrieved_scores
