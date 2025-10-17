@@ -61,7 +61,15 @@ data/
 $ python main.py
 ```
 #### Output
-
+``` 
+Caption: A man with a red helmet on a small moped on a dirt road. 
+Retrieved 5 images
+1. data/mscoco/train2017/000000562704.jpg (score: 0.2901)
+2. data/mscoco/train2017/000000137281.jpg (score: 0.2889)
+3. data/mscoco/train2017/000000195267.jpg (score: 0.2887)
+4. data/mscoco/train2017/000000237568.jpg (score: 0.2830)
+5. data/mscoco/train2017/000000293505.jpg (score: 0.2722)
+``` 
 
 ### Evaluation 
 evaluate mscoco dataset
