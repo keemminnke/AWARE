@@ -34,7 +34,7 @@ def get_args():
     )
     parser.add_argument(
         "--n_sample",
-        default=5,
+        default=None,
         help="sample count for evaluation",
     )
     parser.add_argument(

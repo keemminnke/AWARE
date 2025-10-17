@@ -39,8 +39,7 @@ data/
 │   └── results.csv
 ├── mscoco/
 │   ├── annotations/
-│   ├── train2017/
-│   └── val2017/
+│   └── train2017/ 
 └── anno.json
 ```
 #### Annotation Format
@@ -112,12 +111,10 @@ ROOT
 │   │   └── results.csv
 │   ├── mscoco/
 │   │   ├── annotations/
-│   │   ├── train2017/
-│   │   └── val2017/
+│   │   └── train2017/ 
 │   └── anno.json
 ├── src/
-│   ├── dataset.py   
-│   ├── dynamic.py      
+│   ├── dataset.py       
 │   ├── embedding.py    
 │   ├── eval.py         
 │   ├── metrics.py      
