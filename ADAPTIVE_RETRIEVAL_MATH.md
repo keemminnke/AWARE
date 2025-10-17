@@ -1,4 +1,4 @@
-# 🧮 Adaptive RAG 전략 결정 수학 공식
+# 🧮 Adaptive Retrieval 전략 결정 수학 공식
 
 ## 📊 전체 프로세스
 
@@ -278,5 +278,5 @@ q' = "color flower"
 
 ---
 
-**구현**: `src/adaptive_rag.py`
+**구현**: `src/adaptive_retrieval_strategy.py`
 

@@ -1,5 +1,5 @@
 """
-Adaptive RAG System - Main Entry Point
+Adaptive Retrieval System - Main Entry Point
 기존 데이터셋을 사용한 검색 테스트
 """
 
@@ -16,7 +16,7 @@ def test_adaptive_search(args):
     """Adaptive search 테스트"""
     
     print("\n" + "="*80)
-    print("Adaptive RAG System - Test")
+    print("Adaptive Retrieval System - Test")
     print("="*80)
     
     # 시스템 초기화
@@ -131,10 +131,9 @@ def test_adaptive_search(args):
     print(f"{'='*80}")
     system.print_stats()
 
-
 def main():
     parser = argparse.ArgumentParser(
-        description='Adaptive RAG System - 데이터셋 기반 검색 테스트',
+        description='Adaptive Retrieval System - 데이터셋 기반 검색 테스트',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 예제:
@@ -196,7 +195,7 @@ def main():
         help='상세 출력'
     )
     
-    # Adaptive RAG 파라미터
+    # Adaptive Retrieval 파라미터
     parser.add_argument(
         '--entropy_threshold',
         type=float,

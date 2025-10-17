@@ -1,6 +1,6 @@
 """
-Adaptive RAG Strategy with CLIP Attention-based Query Analysis
-동적으로 전역 vs 영역 검색을 결정하고, 중요 토큰 기반 쿼리 재구성
+Adaptive Retrieval Strategy with CLIP Attention-based Query Analysis
+동적으로 전역 vs 집중 검색을 결정하고, 중요 토큰 기반 쿼리 재구성
 """
 
 import spacy
@@ -131,7 +131,7 @@ class CLIPAttentionAnalyzer:
         doc: Optional[spacy.tokens.Doc] = None
     ) -> Dict[str, float]:
         """
-        쿼리의 복잡도를 분석하여 RAG 전략 결정을 위한 지표 계산
+        쿼리의 복잡도를 분석하여 검색 전략 결정을 위한 지표 계산
         
         Returns:
             {
@@ -177,9 +177,9 @@ class CLIPAttentionAnalyzer:
         }
 
 
-class AdaptiveRAGStrategy:
+class AdaptiveRetrievalStrategy:
     """
-    Attention 기반 동적 RAG 전략 결정 및 쿼리 재구성
+    Attention 기반 동적 검색 전략 결정 및 쿼리 재구성
     """
     
     def __init__(
@@ -352,16 +352,16 @@ class AdaptiveRAGStrategy:
         return result
 
 
-def create_adaptive_rag_strategy(
+def create_adaptive_retrieval_strategy(
     clip_model_name: str = "openai/clip-vit-large-patch14",
     device: str = "cuda",
     entropy_threshold: float = 2.0,
     concentration_threshold: float = 0.5,
     top_k_tokens: int = 5,
     min_token_weight: float = 0.05,
-) -> AdaptiveRAGStrategy:
+) -> AdaptiveRetrievalStrategy:
     """
-    Adaptive RAG Strategy 인스턴스 생성 헬퍼 함수
+    Adaptive Retrieval Strategy 인스턴스 생성 헬퍼 함수
     """
     analyzer = CLIPAttentionAnalyzer(
         model_name=clip_model_name,
@@ -369,7 +369,7 @@ def create_adaptive_rag_strategy(
         device=device
     )
     
-    strategy = AdaptiveRAGStrategy(
+    strategy = AdaptiveRetrievalStrategy(
         attention_analyzer=analyzer,
         entropy_threshold=entropy_threshold,
         concentration_threshold=concentration_threshold,
@@ -383,7 +383,7 @@ def create_adaptive_rag_strategy(
 # Example usage
 if __name__ == "__main__":
     # 테스트
-    strategy = create_adaptive_rag_strategy(device="cuda")
+    strategy = create_adaptive_retrieval_strategy(device="cuda")
     
     # 예시 쿼리들
     test_queries = [

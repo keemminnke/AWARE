@@ -1,4 +1,4 @@
-# Adaptive RAG System
+# Adaptive Retrieval System
 
 CLIP Attention 기반 동적 검색 전략 결정 시스템
 
@@ -70,7 +70,7 @@ python3 main.py
 --verbose                # 상세 출력
 ```
 
-#### Adaptive RAG 파라미터
+#### Adaptive Retrieval 파라미터
 ```bash
 --entropy_threshold 2.0           # Entropy 임계값 (낮을수록 Focused 어려움)
 --concentration_threshold 0.5     # Concentration 임계값 (높을수록 Focused 어려움)
@@ -183,7 +183,7 @@ MDRAG/
 │   └── clip_faiss_index.bin              # FAISS 인덱스
 │
 └── src/
-    ├── adaptive_rag.py       # Attention 분석 & 전략 결정
+    ├── adaptive_retrieval_strategy.py  # Attention 분석 & 전략 결정
     ├── adaptive_retrieval.py # Adaptive 검색 시스템
     ├── retrieval.py          # 기본 검색 시스템
     └── dataset.py            # 데이터셋 로더
@@ -292,7 +292,7 @@ Top 5 검색 결과:
 
 ```
 ============================================================
-Adaptive RAG Statistics:
+Adaptive Retrieval Statistics:
   Total queries: 5
   Global: 2 (40.0%)
   Focused: 3 (60.0%)
@@ -302,7 +302,7 @@ Adaptive RAG Statistics:
 ## 참고 문서
 
 - **상세 사용 가이드**: `HOW_TO_USE.md`
-- **수학적 원리**: `ADAPTIVE_RAG_MATH.md` (있을 경우)
+- **수학적 원리**: `ADAPTIVE_RETRIEVAL_MATH.md` (있을 경우)
 
 ## 팁
 

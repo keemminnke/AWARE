@@ -6,7 +6,7 @@ import torch
 import numpy as np
 from typing import List, Tuple, Dict
 from src.retrieval import RetrievalSystem
-from src.adaptive_rag import create_adaptive_rag_strategy, AdaptiveRAGStrategy
+from src.adaptive_retrieval_strategy import create_adaptive_retrieval_strategy, AdaptiveRetrievalStrategy
 
 
 class AdaptiveRetrievalSystem(RetrievalSystem):
@@ -17,7 +17,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
     def __init__(
         self,
         data_path: str = "data",
-        # Adaptive RAG 파라미터
+        # Adaptive Retrieval 파라미터
         entropy_threshold: float = 2.0,
         concentration_threshold: float = 0.5,
         top_k_tokens: int = 5,
@@ -26,9 +26,9 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
     ):
         super().__init__(data_path, device)
         
-        # Adaptive RAG 전략 초기화
-        print("Initializing Adaptive RAG Strategy...")
-        self.adaptive_strategy = create_adaptive_rag_strategy(
+        # Adaptive Retrieval 전략 초기화
+        print("Initializing Adaptive Retrieval Strategy...")
+        self.adaptive_strategy = create_adaptive_retrieval_strategy(
             clip_model_name="openai/clip-vit-large-patch14",
             device=device,
             entropy_threshold=entropy_threshold,
@@ -36,7 +36,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             top_k_tokens=top_k_tokens,
             min_token_weight=min_token_weight,
         )
-        print("Adaptive RAG Strategy initialized!")
+        print("Adaptive Retrieval Strategy initialized!")
         
         # 통계 추적
         self.stats = {
@@ -229,7 +229,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         """통계 출력"""
         total = max(1, self.stats['total_queries'])
         print(f"\n{'='*60}")
-        print(f"Adaptive RAG Statistics:")
+        print(f"Adaptive Retrieval Statistics:")
         print(f"  Total queries: {self.stats['total_queries']}")
         print(f"  Global: {self.stats['global_searches']} ({100*self.stats['global_searches']/total:.1f}%)")
         print(f"  Focused: {self.stats['focused_searches']} "
