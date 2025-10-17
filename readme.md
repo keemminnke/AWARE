@@ -12,7 +12,7 @@ $ pip install requirements.txt
 $ pip install --upgrade torchvision==0.23.0+cu128 --index-url https://download.pytorch.org/whl/cu128
 $ pip install --upgrade transformers
 ```
-### install clip 
+#### install clip 
 ```
 pip install git+https://github.com/openai/CLIP.git
 ```
