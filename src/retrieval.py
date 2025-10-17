@@ -342,6 +342,86 @@ class RetrievalSystem:
 
         return retrieved_paths, scores[0]
 
+    def search_focused(
+        self, retriever_name: str, text_query: str, query_idx: int, k: int = 5
+    ) -> Tuple[List[str], np.ndarray]:
+        """
+        집중된/정제된 쿼리로 검색 (Focused search with refined query).
+        
+        이 메서드는 재구성되거나 집중된 쿼리를 사용한 검색에 사용됩니다.
+        현재는 global search와 동일하게 동작하지만, 향후 데이터셋이나
+        메타데이터 기반 필터링을 추가할 수 있습니다.
+        
+        Args:
+            retriever_name: Name of the retriever to use
+            text_query: Refined/focused text query for searching
+            query_idx: Index of the query in the dataset
+            k: Number of results to retrieve
+            
+        Returns:
+            (retrieved_paths, scores)
+        """
+        # For now, delegate to global search
+        # In future, this can filter by dataset or other metadata
+        return self.search_global(retriever_name, text_query, k)
+    
+    def search_by_dataset(
+        self, retriever_name: str, text_query: str, dataset_name: str, k: int = 5
+    ) -> Tuple[List[str], np.ndarray]:
+        """
+        특정 데이터셋 내에서만 검색
+        
+        Args:
+            retriever_name: Name of the retriever to use
+            text_query: Text query for searching
+            dataset_name: Dataset to search in ('mscoco' or 'flickr')
+            k: Number of results to retrieve
+            
+        Returns:
+            (retrieved_paths, scores)
+        """
+        if (
+            retriever_name not in self.faiss_indices
+            or self.faiss_indices[retriever_name] is None
+        ):
+            raise ValueError(
+                f"FAISS index for {retriever_name} is not built or is None."
+            )
+        
+        # 1. 텍스트 임베딩
+        query_embedding = self.retrievers[retriever_name].encode_text(text_query)
+        faiss.normalize_L2(query_embedding)
+        
+        # 2. 전체 경로 및 임베딩 가져오기
+        all_paths = self.image_paths[retriever_name]["global"]
+        all_embeddings = self.image_embeddings[retriever_name]["global"]
+        
+        # 3. 데이터셋 필터링
+        dataset_indices = [
+            i for i, path in enumerate(all_paths) 
+            if dataset_name.lower() in path.lower()
+        ]
+        
+        if not dataset_indices:
+            print(f"Warning: No images found for dataset '{dataset_name}'")
+            return [], np.array([])
+        
+        # 4. 필터링된 임베딩으로 FAISS 인덱스 생성
+        filtered_embeddings = all_embeddings[dataset_indices]
+        filtered_embeddings = filtered_embeddings.astype(np.float32)
+        
+        temp_index = faiss.IndexFlatIP(filtered_embeddings.shape[1])
+        faiss.normalize_L2(filtered_embeddings)
+        temp_index.add(filtered_embeddings)
+        
+        # 5. 검색
+        scores, indices = temp_index.search(query_embedding, min(k, len(dataset_indices)))
+        
+        # 6. 원본 인덱스로 매핑
+        retrieved_paths = [all_paths[dataset_indices[idx]] for idx in indices[0]]
+        
+        return retrieved_paths, scores[0]
+
     # # 검색 시 dataset 필터링 예시
     # def search_by_dataset(
     #     self, retriever_name: str, text_query: str, dataset_name: str, k: int = 5

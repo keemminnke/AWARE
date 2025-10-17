@@ -1,0 +1,306 @@
+"""
+Adaptive Retrieval System: CLIP Attention 기반 동적 전역/영역 검색
+"""
+
+import torch
+import numpy as np
+from typing import List, Tuple, Dict
+from src.retrieval import RetrievalSystem
+from src.adaptive_rag import create_adaptive_rag_strategy, AdaptiveRAGStrategy
+
+
+class AdaptiveRetrievalSystem(RetrievalSystem):
+    """
+    Attention 기반으로 동적으로 전역 vs 영역 검색을 결정하는 시스템
+    """
+    
+    def __init__(
+        self,
+        data_path: str = "data",
+        # Adaptive RAG 파라미터
+        entropy_threshold: float = 2.0,
+        concentration_threshold: float = 0.5,
+        top_k_tokens: int = 5,
+        min_token_weight: float = 0.05,
+        device: str = "cuda" if torch.cuda.is_available() else "cpu",
+    ):
+        super().__init__(data_path, device)
+        
+        # Adaptive RAG 전략 초기화
+        print("Initializing Adaptive RAG Strategy...")
+        self.adaptive_strategy = create_adaptive_rag_strategy(
+            clip_model_name="openai/clip-vit-large-patch14",
+            device=device,
+            entropy_threshold=entropy_threshold,
+            concentration_threshold=concentration_threshold,
+            top_k_tokens=top_k_tokens,
+            min_token_weight=min_token_weight,
+        )
+        print("Adaptive RAG Strategy initialized!")
+        
+        # 통계 추적
+        self.stats = {
+            'global_searches': 0,
+            'focused_searches': 0,
+            'total_queries': 0
+        }
+    
+    def load_data(self) -> List[Dict]:
+        """Load and convert image-caption dataset to query format"""
+        print("Loading image-caption dataset...")
+        queries = super().load_data()
+        
+        # Convert captions to questions for adaptive retrieval
+        for query in queries:
+            if 'question' not in query and 'captions' in query:
+                # Use the first caption as the question
+                query['question'] = query['captions'][0] if query['captions'] else ""
+        
+        print(f"Loaded {len(queries)} queries with questions")
+        return queries
+    
+    def adaptive_search(
+        self,
+        retriever_name: str,
+        question: str,
+        query_idx: int,
+        k: int = 10,
+        verbose: bool = False,
+        dataset_name: str = None
+    ) -> Tuple[List[str], np.ndarray, Dict]:
+        """
+        Attention 기반 동적 검색
+        
+        Args:
+            retriever_name: 사용할 retriever 이름 (e.g., "CLIP")
+            question: 검색 쿼리
+            query_idx: 쿼리 인덱스 (species-specific 검색용)
+            k: 검색할 결과 개수
+            verbose: 상세 출력 여부
+            dataset_name: 검색할 데이터셋 (None이면 전체, 'mscoco' 또는 'flickr')
+            
+        Returns:
+            (retrieved_paths, scores, strategy_info)
+            - retrieved_paths: 검색된 이미지 경로들
+            - scores: 유사도 점수들
+            - strategy_info: 전략 결정 정보
+        """
+        # 1. 쿼리 분석 및 전략 결정
+        analysis = self.adaptive_strategy.process_query(question, verbose=verbose)
+        
+        strategy = analysis['strategy']
+        query_to_use = analysis['reconstructed_query']
+        
+        # 통계 업데이트
+        self.stats['total_queries'] += 1
+        if strategy == "global":
+            self.stats['global_searches'] += 1
+        else:
+            self.stats['focused_searches'] += 1
+        
+        # 2. 전략에 따라 검색 수행
+        if strategy == "global":
+            # 전역 검색
+            if verbose:
+                print(f"→ Performing GLOBAL search with original query")
+            
+            # 데이터셋이 지정된 경우 해당 데이터셋 내에서만 검색
+            if dataset_name:
+                retrieved_paths, scores = self.search_by_dataset(
+                    retriever_name,
+                    question,  # 원본 쿼리 사용
+                    dataset_name,
+                    k=k
+                )
+            else:
+                retrieved_paths, scores = self.search_global(
+                    retriever_name,
+                    question,  # 원본 쿼리 사용
+                    k=k
+                )
+        else:
+            # 집중 검색 (재구성된 쿼리 사용)
+            if verbose:
+                print(f"→ Performing FOCUSED search")
+                print(f"   Original: {question}")
+                print(f"   Reconstructed: {query_to_use}")
+            
+            # 데이터셋이 지정된 경우 해당 데이터셋 내에서만 검색
+            if dataset_name:
+                retrieved_paths, scores = self.search_by_dataset(
+                    retriever_name,
+                    query_to_use,  # 재구성된 쿼리 사용
+                    dataset_name,
+                    k=k
+                )
+            else:
+                retrieved_paths, scores = self.search_focused(
+                    retriever_name,
+                    query_to_use,  # 재구성된 쿼리 사용
+                    query_idx,
+                    k=k
+                )
+        
+        # 3. 결과 정보 구성
+        strategy_info = {
+            'strategy': strategy,
+            'original_query': question,
+            'reconstructed_query': query_to_use,
+            'key_tokens': analysis['key_tokens'],
+            'metrics': analysis['metrics']
+        }
+        
+        return retrieved_paths, scores, strategy_info
+    
+    def batch_adaptive_search(
+        self,
+        retriever_name: str,
+        k: int = 10,
+        verbose: bool = False,
+        save_results: bool = True,
+        output_path: str = "adaptive_retrieval_results.json"
+    ) -> List[Dict]:
+        """
+        모든 쿼리에 대해 adaptive search 수행
+        
+        Returns:
+            List of result dictionaries
+        """
+        import json
+        from tqdm import tqdm
+        
+        results = []
+        
+        print(f"\n{'='*60}")
+        print(f"Starting Adaptive Batch Retrieval")
+        print(f"Retriever: {retriever_name}, k={k}")
+        print(f"{'='*60}\n")
+        
+        for query_idx, query_data in enumerate(tqdm(self.queries, desc="Adaptive Search")):
+            question = query_data["question"]
+            
+            # Adaptive search
+            retrieved_paths, scores, strategy_info = self.adaptive_search(
+                retriever_name=retriever_name,
+                question=question,
+                query_idx=query_idx,
+                k=k,
+                verbose=verbose
+            )
+            
+            # 결과 저장
+            result = {
+                'query_idx': query_idx,
+                'question': question,
+                'strategy': strategy_info['strategy'],
+                'reconstructed_query': strategy_info['reconstructed_query'],
+                'key_tokens': [(t, float(w), p) for t, w, p in strategy_info['key_tokens']],
+                'metrics': strategy_info['metrics'],
+                'retrieved_images': [
+                    {'path': path, 'score': float(score)}
+                    for path, score in zip(retrieved_paths, scores)
+                ],
+                'num_results': len(retrieved_paths)
+            }
+            results.append(result)
+        
+        # 통계 출력
+        print(f"\n{'='*60}")
+        print(f"Adaptive Retrieval Statistics:")
+        print(f"  Total queries: {self.stats['total_queries']}")
+        print(f"  Global searches: {self.stats['global_searches']} "
+              f"({100*self.stats['global_searches']/max(1,self.stats['total_queries']):.1f}%)")
+        print(f"  Focused searches: {self.stats['focused_searches']} "
+              f"({100*self.stats['focused_searches']/max(1,self.stats['total_queries']):.1f}%)")
+        print(f"{'='*60}\n")
+        
+        # 결과 저장
+        if save_results:
+            with open(output_path, 'w') as f:
+                json.dump({
+                    'stats': self.stats,
+                    'results': results
+                }, f, indent=2)
+            print(f"Results saved to: {output_path}")
+        
+        return results
+    
+    def print_stats(self):
+        """통계 출력"""
+        total = max(1, self.stats['total_queries'])
+        print(f"\n{'='*60}")
+        print(f"Adaptive RAG Statistics:")
+        print(f"  Total queries: {self.stats['total_queries']}")
+        print(f"  Global: {self.stats['global_searches']} ({100*self.stats['global_searches']/total:.1f}%)")
+        print(f"  Focused: {self.stats['focused_searches']} "
+              f"({100*self.stats['focused_searches']/total:.1f}%)")
+        print(f"{'='*60}\n")
+
+
+def demo_adaptive_retrieval():
+    """Adaptive Retrieval 데모"""
+    print("\n" + "="*80)
+    print("Adaptive Retrieval System Demo")
+    print("="*80 + "\n")
+    
+    # 시스템 초기화
+    system = AdaptiveRetrievalSystem(
+        data_path="data",
+        entropy_threshold=2.0,
+        concentration_threshold=0.5,
+        top_k_tokens=5,
+        min_token_weight=0.05
+    )
+    
+    # 데이터 로드
+    queries = system.load_data()
+    print(f"✓ Loaded {len(queries)} queries")
+    
+    # Retriever 초기화
+    system.initialize_retrievers()
+    print("✓ CLIP retriever initialized")
+    
+    # 임베딩 및 인덱스 로드
+    system.load_embeddings_and_paths('CLIP')
+    system.load_faiss_index('CLIP', 'data')
+    print("✓ Embeddings and FAISS index loaded")
+    
+    # 몇 개 쿼리로 테스트
+    print(f"\n{'='*80}")
+    print("Testing Adaptive Search on Sample Queries")
+    print(f"{'='*80}\n")
+    
+    sample_indices = [0, 1, 2, 5, 10]  # 샘플 쿼리 인덱스
+    
+    for idx in sample_indices:
+        if idx >= len(queries):
+            continue
+        
+        query_data = queries[idx]
+        question = query_data["question"]
+        
+        print(f"\n{'─'*80}")
+        print(f"Query #{idx}")
+        print(f"{'─'*80}")
+        
+        # Adaptive search
+        paths, scores, info = system.adaptive_search(
+            retriever_name='CLIP',
+            question=question,
+            query_idx=idx,
+            k=5,
+            verbose=True
+        )
+        
+        print(f"\nTop 5 Results:")
+        for i, (path, score) in enumerate(zip(paths, scores)):
+            filename = path.split('/')[-1]
+            print(f"  {i+1}. score={score:.4f} | {filename}")
+    
+    # 통계 출력
+    system.print_stats()
+
+
+if __name__ == "__main__":
+    demo_adaptive_retrieval()
+
