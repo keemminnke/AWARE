@@ -39,8 +39,8 @@ def get_args():
     )
     parser.add_argument(
         "--dataset",
-        default="mscoco",
-        help="mscoco or flikr",
+        default="all",
+        help="mscoco or flikr or all",
     )
     parser.add_argument(
         "--k_values",
@@ -80,15 +80,18 @@ def main():
     os.makedirs(args.output_dir, exist_ok=True)
 
     print("Initializing Retrieval System...")
-    rs = RetrievalSystem(data_path=args.data_path, device=device)
+    rs = RetrievalSystem(
+        data_path=args.data_path, device=device, use_gpu_faiss=args.use_gpu_faiss
+    )
 
     all_queries = rs.load_data()
+
     data_queries = [item for item in all_queries if item["dataset"] == args.dataset]
 
     if args.n_sample == None:
         rs.queries = data_queries
     else:
-        rs.queries = data_queries[: args.n_sample]
+        rs.queries = data_queries[: int(args.n_sample)]
 
     rs.initialize_retrievers()
 
@@ -102,7 +105,7 @@ def main():
             rs.load_faiss_index(retriever_name, "data")
 
             print(f"--- [Eval Table] Retrieval Evaluation ---")
-            evaluator = RetrievalEvaluator()
+            evaluator = RetrievalEvaluator(use_gpu_faiss=args.use_gpu_faiss)
             metrics = evaluator.evaluate_global(
                 rs, retriever_name, args.dataset, args.k_values
             )

@@ -4,7 +4,10 @@ from src.retrieval import RetrievalSystem
 
 
 def initialize(retrieval_name: str, output_path: str):
-    retrieval_system = RetrievalSystem()
+    retrieval_system = RetrievalSystem(
+                                        device="cuda",
+                                        use_gpu_faiss=args.use_gpu_faiss
+                                        )
 
     queries = retrieval_system.load_data()
     retrieval_system.initialize_retrievers()

@@ -36,7 +36,10 @@ def get_embedding(args):
 
     # Initialize retrieval system
     print("Initializing Visual-RAG Retrieval System for embedding precomputation...")
-    retrieval_system = RetrievalSystem(data_path=args.data_path, device=device)
+    retrieval_system = RetrievalSystem(data_path=args.data_path,
+                                        device=device,
+                                        use_gpu_faiss=args.use_gpu_faiss
+                                        )
 
     # Load dataset
     print("Loading full dataset for embedding extraction...")

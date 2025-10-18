@@ -4,6 +4,7 @@ Recall@k, NDCG@k, Hit@k, Hit Count@k
 
 import os
 import json
+import torch
 import numpy as np
 
 from tqdm import tqdm
@@ -29,8 +30,14 @@ def print_metrics_table(avg_results, ks=[1, 5, 10, 20, 30]):
 class RetrievalEvaluator:
     """Retrieval evaluation metrics implementation"""
 
-    def __init__(self):
+    def __init__(
+        self,
+        device: str = "cuda" if torch.cuda.is_available() else "cpu",
+        use_gpu_faiss: bool = False,
+    ):
         self.metrics = {}
+        self.device = device
+        self.use_gpu_faiss = use_gpu_faiss
 
     def recall_at_k(
         self, retrieved_items: List[str], relevant_items: List[str], k: int
@@ -231,7 +238,7 @@ class RetrievalEvaluator:
 
         return relevant_items
 
-    def evaluate_global(
+    def evaluate_by_dataset(
         self,
         retrieval_system,
         retriever_name: str,
@@ -267,6 +274,12 @@ class RetrievalEvaluator:
                     dataset_name,
                     k=max(k_values),
                 )
+
+                if not isinstance(retrieved_paths, (list, tuple)):
+                    print(
+                        f"[DEBUG] retrieved_paths type error: {type(retrieved_paths)} - value: {retrieved_paths}"
+                    )
+                    continue
 
                 relevant_items = self.get_relevant_items_from_labels(
                     data, retrieval_system.image_paths[retriever_name]["global"]

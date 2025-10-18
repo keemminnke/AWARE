@@ -4,9 +4,13 @@ SKKU DataScienceComputing
 ### Install 
 python 3.10.12
 ```
-$ conda activate <venv>
+$ conda activate <venv> 
 $ pip install requirements.txt
+
+or
+$ source /home/work/Storage_yjl/MDRAG/t2ir/bin/activate
 ```
+
 #### install torch 
 ```
 $ pip install --upgrade torchvision==0.23.0+cu128 --index-url https://download.pytorch.org/whl/cu128
@@ -73,12 +77,12 @@ Retrieved 5 images
 ### Evaluation 
 evaluate mscoco dataset
 ``` 
-$ python src/eval.py --dataset mscoco --n_sample 10
+$ python src/eval.py --dataset mscoco --n_sample 10 --use_gpu_faiss
 ```
 
 evaluate flickr dataset
 ``` 
-$ python src/eval.py --dataset flickr --n_sample 10
+$ python src/eval.py --dataset flickr --n_sample 10 --use_gpu_faiss
 ```
 #### Output
 - `result/retrieval_results_CLIP_{dataset}.json`에 평가 결과 저장. (k = 1, 5, 10, 20, 30)

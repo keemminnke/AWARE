@@ -260,6 +260,7 @@ class RetrievalSystem:
 
         if self.use_gpu_faiss and torch.cuda.is_available():
             res = faiss.StandardGpuResources()
+            res.setTempMemory(512 * 1024 * 1024)
             gpu_index = faiss.index_cpu_to_gpu(res, 0, index_cpu)
             gpu_index.add(embeddings)
             self.faiss_indices[retriever_name] = gpu_index
@@ -308,6 +309,7 @@ class RetrievalSystem:
 
         if self.use_gpu_faiss and torch.cuda.is_available():
             res = faiss.StandardGpuResources()
+            res.setTempMemory(512 * 1024 * 1024)
             self.faiss_indices[retriever_name] = faiss.index_cpu_to_gpu(res, 0, index)
         else:
             self.faiss_indices[retriever_name] = index
@@ -330,7 +332,7 @@ class RetrievalSystem:
                 f"FAISS index for {retriever_name} is not built or is None."
             )
 
-        query_emb = self.retrievers[retriever_name].encode_text(text_query)
+        query_emb = self.retrievers[retriever_name].encode_text(text_query) 
         faiss.normalize_L2(query_emb)
 
         index = self.faiss_indices[retriever_name]
@@ -353,7 +355,7 @@ class RetrievalSystem:
                 f"FAISS index for {retriever_name} is not built or is None."
             )
 
-        query_emb = self.retrievers[retriever_name].encode_text(text_query)
+        query_emb = self.retrievers[retriever_name].encode_text(text_query) 
         faiss.normalize_L2(query_emb)
 
         all_paths = self.image_paths[retriever_name]["global"]
