@@ -132,10 +132,10 @@ class CLIPRetriever(BaseRetriever):
                 
                 text_features = F.normalize(text_features.float(), p=2, dim=1)
                 all_features.append(text_features.cpu().numpy().astype(np.float32))
-            
-            # GPU 메모리 정리
-            if self.device == "cuda":
-                torch.cuda.empty_cache()
+        
+        # GPU 메모리 정리 (배치 끝에 한번만)
+        if self.device == "cuda":
+            torch.cuda.empty_cache()
         
         return np.vstack(all_features) if all_features else np.array([], dtype=np.float32)
 

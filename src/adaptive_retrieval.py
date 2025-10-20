@@ -210,7 +210,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         batch_size: int = 32
     ) -> List[Tuple[List[str], np.ndarray, Dict]]:
         """
-        여러 쿼리를 배치로 처리하여 GPU 효율성 향상
+        여러 쿼리를 배치로 처리하여 GPU 효율성 향상 (진짜 배치 처리!)
         
         Args:
             retriever_name: 사용할 retriever 이름
@@ -220,19 +220,17 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             verbose: 상세 출력 여부
             dataset_name: 검색할 데이터셋
             use_adaptive_strategy: adaptive 전략 사용 여부
-            batch_size: 배치 크기
+            batch_size: 배치 크기 (GPU 임베딩 생성 시 사용)
             
         Returns:
             List of (retrieved_paths, scores, strategy_info) tuples
         """
         results = []
         
-        # 1. 모든 쿼리 분석 (adaptive 모드일 때만)
+        # 1. 모든 쿼리 분석 (adaptive 모드일 때만) - 배치 처리!
         if use_adaptive_strategy:
-            analyses = []
-            for question in questions:
-                analysis = self.adaptive_strategy.process_query(question, verbose=False)
-                analyses.append(analysis)
+            # 배치로 쿼리 분석 (SpaCy 병렬화)
+            analyses = self.adaptive_strategy.process_query_batch(questions, verbose=False)
         else:
             # Standard 모드: 모든 쿼리를 원본 그대로 사용
             analyses = [{
@@ -252,26 +250,29 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             else:
                 focused_queries.append((i, analysis['reconstructed_query'], query_idx, analysis))
         
-        # 3. Global 쿼리들 배치 처리
+        # 3. Global 쿼리들 한번에 배치 처리 (진짜 배치!)
         if global_queries:
             batch_questions = [q[1] for q in global_queries]
             
-            # 텍스트 임베딩 배치로 생성
+            # 텍스트 임베딩 배치로 생성 (모든 쿼리를 한번에!)
             query_embeddings = self.retrievers[retriever_name].encode_text_batch(
                 batch_questions, batch_size=batch_size
             )
             
-            # 각 임베딩으로 검색 수행
-            for (orig_idx, question, query_idx, analysis), query_emb in zip(global_queries, query_embeddings):
-                if dataset_name:
-                    retrieved_paths, scores = self._search_with_embedding(
-                        retriever_name, query_emb, k, dataset_name
-                    )
-                else:
-                    retrieved_paths, scores = self._search_with_embedding_global(
-                        retriever_name, query_emb, k
-                    )
-                
+            # FAISS 배치 검색 (한번에 모든 쿼리 검색!)
+            if dataset_name:
+                all_retrieved_paths, all_scores = self._search_batch_with_embeddings(
+                    retriever_name, query_embeddings, k, dataset_name
+                )
+            else:
+                all_retrieved_paths, all_scores = self._search_batch_with_embeddings_global(
+                    retriever_name, query_embeddings, k
+                )
+            
+            # 결과 패킹
+            for (orig_idx, question, query_idx, analysis), retrieved_paths, scores in zip(
+                global_queries, all_retrieved_paths, all_scores
+            ):
                 # 통계 업데이트
                 self.stats['total_queries'] += 1
                 self.stats['global_searches'] += 1
@@ -287,26 +288,29 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                 
                 results.append((orig_idx, retrieved_paths, scores, strategy_info))
         
-        # 4. Focused 쿼리들 배치 처리
+        # 4. Focused 쿼리들 한번에 배치 처리 (진짜 배치!)
         if focused_queries:
             batch_questions = [q[1] for q in focused_queries]
             
-            # 텍스트 임베딩 배치로 생성
+            # 텍스트 임베딩 배치로 생성 (모든 쿼리를 한번에!)
             query_embeddings = self.retrievers[retriever_name].encode_text_batch(
                 batch_questions, batch_size=batch_size
             )
             
-            # 각 임베딩으로 검색 수행
-            for (orig_idx, reconstructed_query, query_idx, analysis), query_emb in zip(focused_queries, query_embeddings):
-                if dataset_name:
-                    retrieved_paths, scores = self._search_with_embedding(
-                        retriever_name, query_emb, k, dataset_name
-                    )
-                else:
-                    retrieved_paths, scores = self._search_with_embedding_global(
-                        retriever_name, query_emb, k
-                    )
-                
+            # FAISS 배치 검색 (한번에 모든 쿼리 검색!)
+            if dataset_name:
+                all_retrieved_paths, all_scores = self._search_batch_with_embeddings(
+                    retriever_name, query_embeddings, k, dataset_name
+                )
+            else:
+                all_retrieved_paths, all_scores = self._search_batch_with_embeddings_global(
+                    retriever_name, query_embeddings, k
+                )
+            
+            # 결과 패킹
+            for (orig_idx, reconstructed_query, query_idx, analysis), retrieved_paths, scores in zip(
+                focused_queries, all_retrieved_paths, all_scores
+            ):
                 # 통계 업데이트
                 self.stats['total_queries'] += 1
                 self.stats['focused_searches'] += 1
@@ -348,6 +352,32 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         
         return retrieved_paths, scores[0]
     
+    def _search_batch_with_embeddings_global(
+        self, retriever_name: str, query_embeddings: np.ndarray, k: int
+    ) -> Tuple[List[List[str]], List[np.ndarray]]:
+        """배치 임베딩으로 전역 검색 """
+        import faiss
+        
+        # 정규화
+        query_embeddings = query_embeddings.astype(np.float32)
+        faiss.normalize_L2(query_embeddings)
+        
+        # FAISS 배치 검색 (한번에!)
+        index = self.faiss_indices[retriever_name]
+        all_scores, all_indices = index.search(query_embeddings, k)
+        
+        # 결과 변환
+        all_paths = self.image_paths[retriever_name]["global"]
+        batch_retrieved_paths = []
+        batch_scores = []
+        
+        for indices, scores in zip(all_indices, all_scores):
+            retrieved_paths = [all_paths[idx] for idx in indices]
+            batch_retrieved_paths.append(retrieved_paths)
+            batch_scores.append(scores)
+        
+        return batch_retrieved_paths, batch_scores
+    
     def _search_with_embedding(
         self, retriever_name: str, query_embedding: np.ndarray, k: int, dataset_name: str
     ) -> Tuple[List[str], np.ndarray]:
@@ -384,6 +414,49 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         retrieved_paths = [all_paths[dataset_indices[idx]] for idx in indices[0]]
         
         return retrieved_paths, scores[0]
+    
+    def _search_batch_with_embeddings(
+        self, retriever_name: str, query_embeddings: np.ndarray, k: int, dataset_name: str
+    ) -> Tuple[List[List[str]], List[np.ndarray]]:
+        """배치 임베딩으로 데이터셋 내 검색 """
+        import faiss
+        
+        # 정규화
+        query_embeddings = query_embeddings.astype(np.float32)
+        faiss.normalize_L2(query_embeddings)
+        
+        # 전체 경로 및 임베딩 가져오기
+        all_paths = self.image_paths[retriever_name]["global"]
+        all_embeddings = self.image_embeddings[retriever_name]["global"]
+        
+        # 데이터셋 필터링
+        dataset_indices = [
+            i for i, path in enumerate(all_paths) 
+            if dataset_name.lower() in path.lower()
+        ]
+        
+        if not dataset_indices:
+            return [[] for _ in range(len(query_embeddings))], [np.array([]) for _ in range(len(query_embeddings))]
+        
+        # 필터링된 임베딩으로 임시 인덱스 생성 (한번만!)
+        filtered_embeddings = all_embeddings[dataset_indices].astype(np.float32)
+        temp_index = faiss.IndexFlatIP(filtered_embeddings.shape[1])
+        faiss.normalize_L2(filtered_embeddings)
+        temp_index.add(filtered_embeddings)
+        
+        # 배치 검색 (한번에!)
+        all_scores, all_indices = temp_index.search(query_embeddings, min(k, len(dataset_indices)))
+        
+        # 결과 변환
+        batch_retrieved_paths = []
+        batch_scores = []
+        
+        for indices, scores in zip(all_indices, all_scores):
+            retrieved_paths = [all_paths[dataset_indices[idx]] for idx in indices]
+            batch_retrieved_paths.append(retrieved_paths)
+            batch_scores.append(scores)
+        
+        return batch_retrieved_paths, batch_scores
     
     def batch_adaptive_search(
         self,

@@ -125,6 +125,95 @@ class CLIPAttentionAnalyzer:
         
         return w
     
+    def clip_token_weights_for_spacy_batch(
+        self,
+        texts: List[str],
+        docs: List[spacy.tokens.Doc]
+    ) -> List[Dict[int, float]]:
+        """
+        여러 텍스트의 CLIP attention 기반 토큰 가중치를 배치로 계산 (GPU 효율!)
+        
+        Args:
+            texts: 원문 문자열 리스트
+            docs: spaCy 문서 리스트 (각 텍스트에 대응)
+            
+        Returns:
+            List of {spaCy_token_index: normalized_weight} dicts
+        """
+        if not texts:
+            return []
+        
+        # CLIP tokenization (배치)
+        enc = self.tokenizer(
+            texts,
+            return_tensors="pt",
+            return_offsets_mapping=True,
+            return_special_tokens_mask=True,
+            padding=True,  # 배치 처리 위해 padding 필요
+            truncation=True,
+        )
+        
+        input_ids = enc["input_ids"].to(self.device)
+        attention_mask = enc["attention_mask"].to(self.device)
+        
+        # CLIP attention 계산 (배치로 한번에!)
+        with torch.no_grad():
+            out = self.text_model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                output_attentions=True,
+                return_dict=True,
+            )
+        
+        # 상위 레이어 attention 평균
+        atts = torch.stack(out.attentions)  # [L, B, H, T, T]
+        L, B = atts.shape[0], atts.shape[1]
+        use = atts[max(0, L - self.top_layers):]  # 상위 top_layers
+        attn_mean = use.mean(dim=(0, 2))  # mean over layers & heads → [B, T, T]
+        tok_mass = attn_mean.sum(dim=-1)  # sum over dest tokens → [B, T]
+        
+        # 각 샘플별로 처리
+        results = []
+        for batch_idx, (text, doc) in enumerate(zip(texts, docs)):
+            offsets = enc["offset_mapping"][batch_idx].tolist()
+            sp_mask = enc["special_tokens_mask"][batch_idx].bool()
+            
+            # 특수토큰 제거
+            curr_tok_mass = tok_mass[batch_idx].masked_fill(sp_mask.to(self.device), 0.0)
+            curr_tok_mass = curr_tok_mass.float().cpu().numpy()
+            
+            # subword → spaCy 토큰 정렬
+            w = {t.i: 0.0 for t in doc}
+            for sw_idx, (s, e) in enumerate(offsets):
+                if sp_mask[sw_idx] or e <= s:
+                    continue
+                sw_len = e - s
+                sw_weight = float(curr_tok_mass[sw_idx])
+                if sw_weight == 0.0:
+                    continue
+                
+                # 모든 spaCy 토큰과 겹침 계산
+                for t in doc:
+                    t_s = t.idx
+                    t_e = t.idx + len(t.text)
+                    overlap = max(0, min(t_e, e) - max(t_s, s))
+                    if overlap > 0:
+                        w[t.i] += sw_weight * (overlap / sw_len)
+            
+            # 정규화
+            total = sum(w.values())
+            if total <= 1e-9:
+                content_ids = [t.i for t in doc if t.pos_ not in ["PUNCT", "SPACE"]]
+                for i in content_ids:
+                    w[i] = 1.0 / max(1, len(content_ids))
+            else:
+                for i in w:
+                    w[i] /= total
+            
+            results.append(w)
+        
+        return results
+    
     def analyze_query_complexity(
         self,
         text: str,
@@ -350,6 +439,111 @@ class AdaptiveRetrievalStrategy:
             print(f"{'='*60}\n")
         
         return result
+    
+    def process_query_batch(
+        self,
+        texts: List[str],
+        verbose: bool = False
+    ) -> List[Dict]:
+        """
+        여러 쿼리를 배치로 처리 (GPU 효율성 향상!)
+        
+        Args:
+            texts: 쿼리 문자열 리스트
+            verbose: 상세 출력 여부
+            
+        Returns:
+            List of result dicts (same format as process_query)
+        """
+        if not texts:
+            return []
+        
+        # 1. SpaCy 문서 배치 처리 (CPU 병렬화)
+        docs = list(self.analyzer.nlp.pipe(texts))
+        
+        # 2. CLIP attention 배치 계산 (GPU로 한번에!)
+        batch_weights = self.analyzer.clip_token_weights_for_spacy_batch(texts, docs)
+        
+        # 3. 각 쿼리별로 메트릭 계산 및 전략 결정
+        results = []
+        for text, doc, weights in zip(texts, docs, batch_weights):
+            # analyze_query_complexity 대신 직접 계산 (weights를 재사용)
+            content_tokens = [
+                (t.i, t.text, t.pos_) 
+                for t in doc 
+                if t.pos_ not in ["PUNCT", "SPACE", "DET", "ADP"] and t.text.strip()
+            ]
+            
+            if content_tokens:
+                content_weights = [weights.get(i, 0.0) for i, _, _ in content_tokens]
+                
+                # Entropy 계산
+                probs = np.array(content_weights) + 1e-9
+                probs = probs / probs.sum()
+                attention_entropy = -np.sum(probs * np.log(probs))
+                
+                # Top-3 concentration
+                sorted_weights = sorted(content_weights, reverse=True)
+                top3_concentration = sum(sorted_weights[:3]) if len(sorted_weights) >= 3 else sum(sorted_weights)
+                
+                metrics = {
+                    'attention_entropy': attention_entropy,
+                    'max_attention': max(content_weights),
+                    'top3_concentration': top3_concentration,
+                    'content_token_ratio': len(content_tokens) / len(doc) if len(doc) > 0 else 0.0
+                }
+            else:
+                metrics = {
+                    'attention_entropy': 0.0,
+                    'max_attention': 0.0,
+                    'top3_concentration': 0.0,
+                    'content_token_ratio': 0.0
+                }
+            
+            # 전략 결정
+            if (metrics['attention_entropy'] < self.entropy_threshold and 
+                metrics['top3_concentration'] >= self.concentration_threshold):
+                strategy = "focused"
+            else:
+                strategy = "global"
+            
+            result = {
+                'original_query': text,
+                'strategy': strategy,
+                'reconstructed_query': text,
+                'key_tokens': [],
+                'metrics': metrics
+            }
+            
+            if strategy == "focused":
+                # 집중 검색 시 쿼리 재구성 (weights 재사용)
+                key_tokens = self._extract_key_tokens_with_weights(doc, weights)
+                reconstructed = self.reconstruct_query(text, preserve_order=True)
+                
+                result['reconstructed_query'] = reconstructed
+                result['key_tokens'] = key_tokens
+            
+            results.append(result)
+        
+        return results
+    
+    def _extract_key_tokens_with_weights(
+        self,
+        doc: spacy.tokens.Doc,
+        weights: Dict[int, float]
+    ) -> List[Tuple[str, float, str]]:
+        """weights를 재사용하여 키 토큰 추출 (중복 계산 방지)"""
+        content_tokens = [
+            (t.i, t.text, t.pos_, weights.get(t.i, 0.0))
+            for t in doc
+            if t.pos_ not in ["PUNCT", "SPACE", "DET", "ADP"] and t.text.strip()
+        ]
+        
+        # 가중치로 정렬 후 상위 k개 선택
+        filtered = [(text, w, pos) for _, text, pos, w in content_tokens if w >= self.min_token_weight]
+        filtered.sort(key=lambda x: x[1], reverse=True)
+        
+        return filtered[:self.top_k_tokens]
 
 
 def create_adaptive_retrieval_strategy(

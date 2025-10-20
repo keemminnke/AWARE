@@ -529,8 +529,8 @@ def main():
     parser.add_argument(
         '--batch_size',
         type=int,
-        default=1000,
-        help='GPU 배치 크기 (default: 1000, 1이면 단일 처리 모드)'
+        default=128,
+        help='GPU 임베딩 생성 배치 크기 (default: 64, 메모리에 따라 32-128 권장)'
     )
     parser.add_argument(
         '--gpu_memory_fraction',
