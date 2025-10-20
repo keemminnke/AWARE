@@ -66,10 +66,11 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         query_idx: int,
         k: int = 10,
         verbose: bool = False,
-        dataset_name: str = None
+        dataset_name: str = None,
+        use_adaptive_strategy: bool = True
     ) -> Tuple[List[str], np.ndarray, Dict]:
         """
-        Attention 기반 동적 검색
+        Attention 기반 동적 검색 또는 일반 검색
         
         Args:
             retriever_name: 사용할 retriever 이름 (e.g., "CLIP")
@@ -78,6 +79,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             k: 검색할 결과 개수
             verbose: 상세 출력 여부
             dataset_name: 검색할 데이터셋 (None이면 전체, 'mscoco' 또는 'flickr')
+            use_adaptive_strategy: True면 임계값 기반 adaptive, False면 일반 global search만
             
         Returns:
             (retrieved_paths, scores, strategy_info)
@@ -85,7 +87,45 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             - scores: 유사도 점수들
             - strategy_info: 전략 결정 정보
         """
-        # 1. 쿼리 분석 및 전략 결정
+        # use_adaptive_strategy가 False면 무조건 global search만
+        if not use_adaptive_strategy:
+            if verbose:
+                print(f"→ Using standard global search (adaptive strategy disabled)")
+            
+            # 일반 global search 수행
+            if dataset_name:
+                retrieved_paths, scores = self.search_by_dataset(
+                    retriever_name,
+                    question,
+                    dataset_name,
+                    k=k
+                )
+            else:
+                retrieved_paths, scores = self.search_global(
+                    retriever_name,
+                    question,
+                    k=k
+                )
+            
+            # 통계 업데이트
+            self.stats['total_queries'] += 1
+            self.stats['global_searches'] += 1
+            
+            # 전략 정보 (일반 검색)
+            strategy_info = {
+                'strategy': 'global',
+                'reconstructed_query': question,
+                'metrics': {
+                    'attention_entropy': None,
+                    'top3_concentration': None,
+                },
+                'important_tokens': [],
+                'adaptive_enabled': False
+            }
+            
+            return retrieved_paths, scores, strategy_info
+        
+        # 1. 쿼리 분석 및 전략 결정 (adaptive strategy 사용)
         analysis = self.adaptive_strategy.process_query(question, verbose=verbose)
         
         strategy = analysis['strategy']
@@ -147,7 +187,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             'original_query': question,
             'reconstructed_query': query_to_use,
             'key_tokens': analysis['key_tokens'],
-            'metrics': analysis['metrics']
+            'metrics': analysis['metrics'],
+            'adaptive_enabled': True
         }
         
         return retrieved_paths, scores, strategy_info

@@ -6,17 +6,22 @@ Adaptive Retrieval System - Main Entry Point
 import argparse
 import sys
 from pathlib import Path
+from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 from src.adaptive_retrieval import AdaptiveRetrievalSystem
+from src.metrics import RetrievalEvaluator
 
 
 def test_adaptive_search(args):
     """Adaptive search 테스트"""
     
     print("\n" + "="*80)
-    print("Adaptive Retrieval System - Test")
+    if args.use_adaptive:
+        print("Adaptive Retrieval System - Test (임계값 기반 전략 선택)")
+    else:
+        print("Standard Retrieval System - Test (일반 Global Search)")
     print("="*80)
     
     # 시스템 초기화
@@ -81,55 +86,242 @@ def test_adaptive_search(args):
     print(f"테스트 시작: {len(test_queries):,}개 쿼리")
     if args.dataset:
         print(f"데이터셋: {args.dataset.upper()}")
+    
+    # max_queries 처리: -1이면 전체, 그 외에는 해당 개수만큼
+    if args.max_queries == -1:
+        queries_to_test = test_queries
+        print(f"모드: 전체 쿼리 테스트 ({len(queries_to_test):,}개)")
+        use_progress_bar = True  # 전체 모드에서는 진행 바 사용
+    else:
+        queries_to_test = test_queries[:args.max_queries]
+        print(f"모드: 최대 {args.max_queries}개 테스트")
+        use_progress_bar = False  # 일부 모드에서는 상세 출력
+    
     print(f"{'='*80}\n")
     
+    # 성능 평가 초기화
+    evaluator = RetrievalEvaluator()
+    all_metrics = []
+    mrr_scores = []
+    strategy_counts = {'global': 0, 'focused': 0}
+    
+    # 진행 바 설정 (전체 모드일 때만)
+    if use_progress_bar:
+        progress_bar = tqdm(queries_to_test, desc="Processing queries", 
+                           unit="query", ncols=100,
+                           bar_format='{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]')
+    else:
+        progress_bar = queries_to_test
+    
     # 각 쿼리 테스트
-    for query_data in test_queries[:args.max_queries]:  # max_queries로 제한
+    query_count = 0
+    for query_data in progress_bar:
+        query_count += 1
         # 원본 인덱스 찾기
         idx = query_data.get('img_id', 0)
         question = query_data['question']
         
-        print(f"{'─'*80}")
-        print(f"Query (img_id={idx})")
-        print(f"{'─'*80}")
-        print(f"Question: {question[:100]}...")
-        print(f"Image: {query_data['img_path']}")
-        print(f"Dataset: {query_data.get('dataset', 'unknown').upper()}")
+        # 상세 출력 (진행 바 사용 안 할 때만)
+        if not use_progress_bar:
+            print(f"{'─'*80}")
+            print(f"Query (img_id={idx})")
+            print(f"{'─'*80}")
+            print(f"Question: {question[:100]}...")
+            print(f"Image: {query_data['img_path']}")
+            print(f"Dataset: {query_data.get('dataset', 'unknown').upper()}")
         
-        # Adaptive search 수행
+        # Adaptive search 수행 (평가를 위해 최소 30개 검색)
+        search_k = max(args.top_k, 30)
         paths, scores, info = system.adaptive_search(
             retriever_name='CLIP',
             question=question,
             query_idx=idx,
-            k=args.top_k,
+            k=search_k,
             verbose=args.verbose,
-            dataset_name=args.dataset  # 데이터셋 필터링 추가
+            dataset_name=args.dataset,  # 데이터셋 필터링 추가
+            use_adaptive_strategy=args.use_adaptive  # Adaptive 전략 사용 여부
         )
         
-        # 결과 출력
-        print(f"\n전략: {info['strategy'].upper()}")
+        # 전략 카운트 업데이트
+        strategy = info['strategy'].lower()
+        if strategy in strategy_counts:
+            strategy_counts[strategy] += 1
         
-        if not args.verbose:
-            print(f"메트릭:")
-            print(f"  - Entropy: {info['metrics']['attention_entropy']:.4f}")
-            print(f"  - Concentration: {info['metrics']['top3_concentration']:.4f}")
+        # 결과 출력 (진행 바 사용 안 할 때만)
+        if not use_progress_bar:
+            if info.get('adaptive_enabled', True):
+                print(f"\n전략: {info['strategy'].upper()} (Adaptive)")
+            else:
+                print(f"\n전략: {info['strategy'].upper()} (Standard)")
+            
+            if not args.verbose and info.get('adaptive_enabled', True):
+                if info['metrics']['attention_entropy'] is not None:
+                    print(f"메트릭:")
+                    print(f"  - Entropy: {info['metrics']['attention_entropy']:.4f}")
+                    print(f"  - Concentration: {info['metrics']['top3_concentration']:.4f}")
+            
+            if info['strategy'] == 'focused':
+                print(f"재구성된 쿼리: '{info['reconstructed_query']}'")
+            
+            print(f"\nTop {min(args.top_k, len(paths))} 검색 결과:")
+            for i, (path, score) in enumerate(zip(paths, scores)):
+                filename = path.split('/')[-1]
+                dataset = "MSCOCO" if "mscoco" in path else "Flickr"
+                # Ground truth와 비교
+                is_gt = "✓ GT" if path == query_data['img_path'] else ""
+                print(f"  {i+1}. [{dataset:7s}] {filename:30s} (score={score:.4f}) {is_gt}")
         
-        if info['strategy'] == 'focused':
-            print(f"재구성된 쿼리: '{info['reconstructed_query']}'")
+        # 성능 평가 (여러 k 값에 대해)
+        ground_truth = [query_data['img_path']]
+        k_values = [1, 5, 10, 20, 30]
+        query_metrics = evaluator.evaluate_single_query(
+            paths, ground_truth, k_values=k_values
+        )
+        all_metrics.append(query_metrics)
         
-        print(f"\nTop {min(args.top_k, len(paths))} 검색 결과:")
-        for i, (path, score) in enumerate(zip(paths, scores)):
-            filename = path.split('/')[-1]
-            dataset = "MSCOCO" if "mscoco" in path else "Flickr"
-            print(f"  {i+1}. [{dataset:7s}] {filename:30s} (score={score:.4f})")
+        # MRR 계산 (자기 자신을 몇 위에서 찾았는지)
+        try:
+            gt_rank = paths.index(query_data['img_path']) + 1
+            mrr_scores.append(1.0 / gt_rank)
+            if not use_progress_bar:
+                print(f"\n📊 성능: Recall@{args.top_k}={query_metrics[f'recall@{args.top_k}']:.1f}% | "
+                      f"NDCG@{args.top_k}={query_metrics[f'ndcg@{args.top_k}']:.1f}% | "
+                      f"Hit@{args.top_k}={query_metrics[f'hit@{args.top_k}']:.0f}% | "
+                      f"GT_Rank={gt_rank}")
+        except ValueError:
+            mrr_scores.append(0.0)
+            if not use_progress_bar:
+                print(f"\n📊 성능: Recall@{args.top_k}={query_metrics[f'recall@{args.top_k}']:.1f}% | "
+                      f"NDCG@{args.top_k}={query_metrics[f'ndcg@{args.top_k}']:.1f}% | "
+                      f"Hit@{args.top_k}={query_metrics[f'hit@{args.top_k}']:.0f}% | "
+                      f"GT_Rank=N/A (not in top-{args.top_k})")
         
-        print()
+        # 누적 평균 업데이트 (진행 바 모드에서는 postfix로 표시)
+        if query_count % 10 == 0 or query_count == len(queries_to_test):
+            avg_mrr = sum(mrr_scores) / len(mrr_scores)
+            
+            if use_progress_bar:
+                # tqdm postfix 업데이트 (주요 k 값들만)
+                avg_r1 = sum(m['recall@1'] for m in all_metrics) / len(all_metrics)
+                avg_r10 = sum(m['recall@10'] for m in all_metrics) / len(all_metrics)
+                avg_r30 = sum(m['recall@30'] for m in all_metrics) / len(all_metrics)
+                progress_bar.set_postfix({
+                    'R@1': f'{avg_r1:.1f}',
+                    'R@10': f'{avg_r10:.1f}',
+                    'R@30': f'{avg_r30:.1f}',
+                    'MRR': f'{avg_mrr:.3f}'
+                })
+            else:
+                # 상세 모드에서는 기존처럼 출력
+                avg_recall = sum(m[f'recall@{args.top_k}'] for m in all_metrics) / len(all_metrics)
+                avg_ndcg = sum(m[f'ndcg@{args.top_k}'] for m in all_metrics) / len(all_metrics)
+                avg_hit = sum(m[f'hit@{args.top_k}'] for m in all_metrics) / len(all_metrics)
+                print(f"\n{'─'*80}")
+                print(f"📈 누적 평균 ({query_count}개): "
+                      f"Recall@{args.top_k}={avg_recall:.1f}% | "
+                      f"NDCG@{args.top_k}={avg_ndcg:.1f}% | "
+                      f"Hit@{args.top_k}={avg_hit:.1f}% | "
+                      f"MRR={avg_mrr:.4f}")
+                print(f"{'─'*80}")
+        
+        if not use_progress_bar:
+            print()
     
-    # 통계 출력
+    # 최종 성능 통계 출력
     print(f"{'='*80}")
     print(f"테스트 완료")
     print(f"{'='*80}")
-    system.print_stats()
+    
+    if len(all_metrics) > 0:
+        print("\n" + "="*80)
+        print(f"📊 최종 성능 평가 결과 (총 {len(all_metrics)}개 쿼리)")
+        print("="*80)
+        
+        # 모든 k 값에 대해 평균 계산
+        k_values = [1, 5, 10, 20, 30]
+        results = {}
+        for k in k_values:
+            results[f'recall@{k}'] = sum(m[f'recall@{k}'] for m in all_metrics) / len(all_metrics)
+            results[f'ndcg@{k}'] = sum(m[f'ndcg@{k}'] for m in all_metrics) / len(all_metrics)
+            results[f'hit@{k}'] = sum(m[f'hit@{k}'] for m in all_metrics) / len(all_metrics)
+            results[f'hit_count@{k}'] = sum(m[f'hit_count@{k}'] for m in all_metrics) / len(all_metrics)
+        
+        avg_mrr = sum(mrr_scores) / len(mrr_scores)
+        
+        # 메트릭별로 표 형식 출력
+        print(f"\n{'Metric':<15} {'@1':<8} {'@5':<8} {'@10':<8} {'@20':<8} {'@30':<8}")
+        print("-" * 65)
+        
+        # Recall
+        print(f"{'Recall':<15} ", end="")
+        for k in k_values:
+            print(f"{results[f'recall@{k}']:>7.2f} ", end="")
+        print()
+        
+        # NDCG
+        print(f"{'NDCG':<15} ", end="")
+        for k in k_values:
+            print(f"{results[f'ndcg@{k}']:>7.2f} ", end="")
+        print()
+        
+        # Hit
+        print(f"{'Hit':<15} ", end="")
+        for k in k_values:
+            print(f"{results[f'hit@{k}']:>7.2f} ", end="")
+        print()
+        
+        # Hit Count
+        print(f"{'Hit Count':<15} ", end="")
+        for k in k_values:
+            print(f"{results[f'hit_count@{k}']:>7.2f} ", end="")
+        print()
+        
+        # MRR
+        print(f"\n{'MRR:':<15} {avg_mrr:.4f}")
+        
+        # Hit count 분포
+        hit_count = sum(1 for score in mrr_scores if score > 0)
+        miss_count = len(mrr_scores) - hit_count
+        print(f"{'Found in top-30:':<15} {hit_count}/{len(all_metrics)} ({100*hit_count/len(all_metrics):.1f}%)")
+        
+        # 전략 분포 (Adaptive 모드일 때)
+        if args.use_adaptive:
+            total_queries = strategy_counts['global'] + strategy_counts['focused']
+            if total_queries > 0:
+                global_pct = 100 * strategy_counts['global'] / total_queries
+                focused_pct = 100 * strategy_counts['focused'] / total_queries
+                print(f"\n전략 분포:")
+                print(f"  • Global:   {strategy_counts['global']:3d}개 ({global_pct:5.1f}%)")
+                print(f"  • Focused:  {strategy_counts['focused']:3d}개 ({focused_pct:5.1f}%)")
+        
+        # 순위 분포
+        rank_distribution = {}
+        for i, score in enumerate(mrr_scores):
+            if score > 0:
+                rank = int(1.0 / score)
+                rank_distribution[rank] = rank_distribution.get(rank, 0) + 1
+        
+        if rank_distribution:
+            print(f"\n순위 분포 (Ground Truth 발견 위치):")
+            for rank in sorted(rank_distribution.keys())[:10]:  # Top 10 ranks
+                count = rank_distribution[rank]
+                pct = 100 * count / len(all_metrics)
+                bar = "█" * int(pct / 2)
+                print(f"  Rank {rank:2d}: {count:3d}개 ({pct:5.1f}%) {bar}")
+            if miss_count > 0:
+                miss_pct = 100 * miss_count / len(all_metrics)
+                print(f"  Not found: {miss_count:3d}개 ({miss_pct:5.1f}%)")
+        
+        print("="*80)
+    
+    if args.use_adaptive:
+        system.print_stats()
+    else:
+        print("\n" + "="*60)
+        print("Standard Retrieval Statistics:")
+        print(f"  Total queries: {system.stats['total_queries']}")
+        print(f"  All queries used global search (adaptive disabled)")
+        print("="*60)
 
 def main():
     parser = argparse.ArgumentParser(
@@ -137,29 +329,26 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 예제:
-  # 전체 데이터셋 테스트 (최대 100개)
-  python3 main.py
+  # 일반 global search (10개만)
+  python3 main.py --dataset mscoco --max_queries 10
   
-  # MSCOCO 데이터셋만 테스트
-  python3 main.py --dataset mscoco
+  # MSCOCO 전체 데이터셋 테스트
+  python3 main.py --dataset mscoco --max_queries -1
   
-  # Flickr 데이터셋만 테스트
-  python3 main.py --dataset flickr
+  # Flickr 전체 데이터셋 Adaptive 모드
+  python3 main.py --use_adaptive --dataset flickr --max_queries -1
+  
+  # Adaptive retrieval 사용 (10개)
+  python3 main.py --use_adaptive --dataset mscoco --max_queries 10
   
   # 특정 쿼리 인덱스만 테스트
   python3 main.py --query_indices 0,10,100,1000
   
-  # MSCOCO에서 특정 인덱스만
-  python3 main.py --dataset mscoco --query_indices 0,10,100
-  
   # Top-10 결과, 상세 출력
-  python3 main.py --top_k 10 --verbose
+  python3 main.py --use_adaptive --top_k 10 --verbose
   
-  # 최대 10개만 테스트
-  python3 main.py --max_queries 10
-  
-  # 임계값 조정 (더 많은 쿼리를 focused로)
-  python3 main.py --entropy_threshold 3.0 --concentration_threshold 0.3
+  # Adaptive + 임계값 조정
+  python3 main.py --use_adaptive --entropy_threshold 3.0 --concentration_threshold 0.3
         """
     )
     
@@ -181,7 +370,7 @@ def main():
         '--max_queries',
         type=int,
         default=100,
-        help='최대 테스트 쿼리 개수 (default: 100, 전체 테스트시 매우 오래 걸림)'
+        help='최대 테스트 쿼리 개수 (default: 100, -1이면 전체)'
     )
     parser.add_argument(
         '--top_k',
@@ -195,7 +384,14 @@ def main():
         help='상세 출력'
     )
     
-    # Adaptive Retrieval 파라미터
+    # Retrieval 모드 선택
+    parser.add_argument(
+        '--use_adaptive',
+        action='store_true',
+        help='Adaptive Retrieval 사용 (임계값 기반 global/focused 자동 선택). 없으면 일반 global search만 수행'
+    )
+    
+    # Adaptive Retrieval 파라미터 (--use_adaptive 사용 시에만 적용)
     parser.add_argument(
         '--entropy_threshold',
         type=float,

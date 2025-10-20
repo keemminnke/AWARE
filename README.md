@@ -8,10 +8,13 @@ CLIP Attention 기반 동적 검색 전략 결정 시스템
 
 ### 주요 특징
 
-- **자동 전략 결정**: Attention entropy/concentration 기반 전략 자동 선택
-- **쿼리 재구성**: 중요 토큰 추출 및 쿼리 최적화
+- **두 가지 검색 모드**:
+  - **Standard Mode**: 일반 Global Search만 수행
+  - **Adaptive Mode**: Attention entropy/concentration 기반 전략 자동 선택
+- **쿼리 재구성**: 중요 토큰 추출 및 쿼리 최적화 (Adaptive Mode)
 - **데이터셋 구분**: MSCOCO/Flickr 데이터셋별 검색 지원
-- **FAISS 기반**: 155,071개 이미지에서 빠른 검색
+- **FAISS 기반**: 150,071개 이미지에서 빠른 검색
+- **실시간 성능 평가**: 각 쿼리마다 Recall, NDCG, Hit Rate, MRR 자동 계산 및 출력
 
 ### 시스템 구조
 
@@ -21,22 +24,36 @@ CLIP Attention 기반 동적 검색 전략 결정 시스템
 
 ## 빠른 시작
 
-### 1. 기본 테스트 (전체 데이터셋, 최대 100개)
+### 1. 일반 Global Search (Standard Mode, 10개)
 
 ```bash
-python3 main.py
+python3 main.py --dataset mscoco --max_queries 10
 ```
 
-### 2. MSCOCO 데이터셋만 테스트
+### 2. 전체 데이터셋 테스트 (진행 바 모드)
 
 ```bash
-python3 main.py --dataset mscoco
+# MSCOCO 전체 (118,287개) - 약 5-10시간
+python3 main.py --dataset mscoco --max_queries -1
+
+# Flickr 전체 (31,784개) - 약 1-3시간
+python3 main.py --dataset flickr --max_queries -1
+
+# 진행 바 출력 예시:
+# Processing queries: |████████░░| 10000/31784 [0:25:30<0:54:20] 
+#                     R@1: 12.3 R@10: 45.2 R@30: 67.8 MRR: 0.234
 ```
 
-### 3. Flickr 데이터셋만 테스트
+**Note**: `--max_queries -1`을 사용하면 자동으로 진행 바 모드로 전환되어 상세 출력 없이 진행 상황만 표시됩니다.
+
+### 3. Adaptive Retrieval (임계값 기반 전략 자동 선택)
 
 ```bash
-python3 main.py --dataset flickr
+# Adaptive mode 활성화 (10개)
+python3 main.py --use_adaptive --dataset mscoco --max_queries 10
+
+# Adaptive mode + 전체
+python3 main.py --use_adaptive --dataset flickr --max_queries -1
 ```
 
 ### 4. 특정 쿼리 인덱스 테스트
@@ -48,7 +65,7 @@ python3 main.py --query_indices 0,100,1000,5000
 ### 5. 상세 출력 & Top-10 결과
 
 ```bash
-python3 main.py --top_k 10 --verbose
+python3 main.py --use_adaptive --top_k 10 --verbose
 ```
 
 ## 📖 사용 방법
@@ -61,16 +78,21 @@ python3 main.py
 
 ### 주요 옵션
 
+#### 검색 모드 선택
+```bash
+--use_adaptive           # Adaptive Retrieval 사용 (없으면 Standard Mode)
+```
+
 #### 테스트 설정
 ```bash
 --dataset mscoco|flickr  # 데이터셋 선택 (미지정시 전체)
 --query_indices 0,10,100 # 특정 쿼리 인덱스 지정
---max_queries N          # 최대 테스트 개수 (default: 100)
+--max_queries N          # 최대 테스트 개수 (default: 100, -1이면 전체)
 --top_k N                # 검색할 이미지 개수 (default: 5)
 --verbose                # 상세 출력
 ```
 
-#### Adaptive Retrieval 파라미터
+#### Adaptive Retrieval 파라미터 (--use_adaptive 사용 시에만 적용)
 ```bash
 --entropy_threshold 2.0           # Entropy 임계값 (낮을수록 Focused 어려움)
 --concentration_threshold 0.5     # Concentration 임계값 (높을수록 Focused 어려움)
@@ -85,29 +107,34 @@ python3 main.py
 
 ### 예제
 
-#### 예제 1: 전체 데이터셋 테스트
-```bash
-python3 main.py
-```
-
-#### 예제 2: MSCOCO만 10개 테스트
+#### 예제 1: Standard Mode - 일반 Global Search (10개)
 ```bash
 python3 main.py --dataset mscoco --max_queries 10
 ```
 
-#### 예제 3: Flickr 데이터셋 전체 테스트
+#### 예제 2: MSCOCO 전체 데이터셋 테스트
 ```bash
-python3 main.py --dataset flickr
+python3 main.py --dataset mscoco --max_queries -1
 ```
 
-#### 예제 4: 특정 쿼리 집중 분석
+#### 예제 3: Flickr 전체 데이터셋 Adaptive 모드
 ```bash
-python3 main.py --query_indices 0,100,1000 --top_k 10 --verbose
+python3 main.py --use_adaptive --dataset flickr --max_queries -1
 ```
 
-#### 예제 5: 더 관대한 기준 (더 많은 쿼리가 Focused로)
+#### 예제 4: Adaptive Mode - 임계값 기반 전략 선택 (10개)
 ```bash
-python3 main.py --dataset mscoco --entropy_threshold 3.0 --concentration_threshold 0.3
+python3 main.py --use_adaptive --dataset mscoco --max_queries 10
+```
+
+#### 예제 5: 특정 쿼리 집중 분석 (Adaptive)
+```bash
+python3 main.py --use_adaptive --query_indices 0,100,1000 --top_k 10 --verbose
+```
+
+#### 예제 6: Adaptive + 더 관대한 기준 (더 많은 쿼리가 Focused로)
+```bash
+python3 main.py --use_adaptive --dataset mscoco --entropy_threshold 3.0 --concentration_threshold 0.3
 ```
 
 ## 데이터 구조
@@ -220,10 +247,45 @@ print(f"결과: {len(paths)}개")
 
 ## 성능
 
-- **이미지 개수**: 155,071개
+- **이미지 개수**: 150,071개 (MSCOCO: 118,287개, Flickr: 31,784개)
 - **임베딩 차원**: 768 (CLIP ViT-L/14)
 - **검색 속도**: ~100ms per query (GPU)
 - **메모리**: ~4GB (임베딩 로딩 시)
+
+### 성능 평가 메트릭
+
+시스템은 각 쿼리마다 자동으로 성능을 측정하고 출력합니다:
+
+- **Recall@k**: Top-k 결과에서 Ground Truth를 찾은 비율 (%)
+- **NDCG@k**: Normalized Discounted Cumulative Gain (순위 고려)
+- **Hit@k**: Top-k에 GT가 있으면 100%, 없으면 0%
+- **MRR**: Mean Reciprocal Rank (GT의 평균 역순위)
+
+### 실시간 성능 출력 예시
+
+```
+📊 성능: Recall@10=100.0% | NDCG@10=100.0% | Hit@10=100% | GT_Rank=1
+
+📈 누적 평균 (20개): Recall@10=40.0% | NDCG@10=25.1% | Hit@10=40.0% | MRR=0.2058
+
+📊 최종 성능 평가 결과 (총 20개 쿼리)
+================================================================================
+
+Metric          @1       @5       @10      @20      @30     
+-----------------------------------------------------------------
+Recall            60.00   65.00   70.00   85.00   90.00 
+NDCG              60.00   63.15   64.73   68.38   69.49 
+Hit               60.00   65.00   70.00   85.00   90.00 
+Hit Count          0.60    0.65    0.70    0.85    0.90 
+
+MRR:            0.6427
+Found in top-30: 18/20 (90.0%)
+
+순위 분포 (Ground Truth 발견 위치):
+  Rank  1:  12개 ( 60.0%) ██████████████████████████████
+  Rank  2:   1개 (  5.0%) ██
+  Not found:   2개 ( 10.0%)
+```
 
 ## 주요 개념
 
