@@ -105,8 +105,16 @@ def test_adaptive_search(args):
         entropy_threshold=args.entropy_threshold,
         concentration_threshold=args.concentration_threshold,
         top_k_tokens=args.top_k_tokens,
-        min_token_weight=args.min_token_weight
+        min_token_weight=args.min_token_weight,
+        gpu_memory_fraction=args.gpu_memory_fraction,
+        use_fp16=args.use_fp16
     )
+    
+    # GPU 설정 출력
+    if args.gpu_memory_fraction < 1.0:
+        print(f"  → GPU 메모리 제한: {args.gpu_memory_fraction*100:.0f}%")
+    if args.use_fp16:
+        print(f"  → FP16 모드 활성화")
     
     # 데이터 로드
     print(f"[2] 데이터 로드...")
@@ -521,8 +529,19 @@ def main():
     parser.add_argument(
         '--batch_size',
         type=int,
-        default=32,
-        help='GPU 배치 크기 (default: 32, 1이면 단일 처리 모드)'
+        default=1000,
+        help='GPU 배치 크기 (default: 1000, 1이면 단일 처리 모드)'
+    )
+    parser.add_argument(
+        '--gpu_memory_fraction',
+        type=float,
+        default=1.0,
+        help='GPU 메모리 사용 비율 (0.0-1.0, default: 1.0=100%%)'
+    )
+    parser.add_argument(
+        '--use_fp16',
+        action='store_true',
+        help='FP16 (Mixed Precision) 사용 - 메모리 50%% 절감, 약간의 정확도 손실'
     )
     
     # Adaptive Retrieval 파라미터 (--use_adaptive 사용 시에만 적용)
@@ -541,7 +560,7 @@ def main():
     parser.add_argument(
         '--top_k_tokens',
         type=int,
-        default=5,
+        default=3,
         help='쿼리 재구성 시 사용할 토큰 수 (default: 5)'
     )
     parser.add_argument(

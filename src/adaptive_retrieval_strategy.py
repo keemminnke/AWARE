@@ -189,7 +189,7 @@ class AdaptiveRetrievalStrategy:
         entropy_threshold: float = 2.0,  # 엔트로피 낮으면 focused query → 영역 검색
         concentration_threshold: float = 0.5,  # 상위 3개 집중도 높으면 → 영역 검색
         # 쿼리 재구성 파라미터
-        top_k_tokens: int = 5,  # 상위 k개 토큰 사용
+        top_k_tokens: int = 3,  # 상위 k개 토큰 사용
         min_token_weight: float = 0.05,  # 최소 토큰 가중치
     ):
         self.analyzer = attention_analyzer
@@ -357,7 +357,7 @@ def create_adaptive_retrieval_strategy(
     device: str = "cuda",
     entropy_threshold: float = 2.0,
     concentration_threshold: float = 0.5,
-    top_k_tokens: int = 5,
+    top_k_tokens: int = 3,
     min_token_weight: float = 0.05,
 ) -> AdaptiveRetrievalStrategy:
     """

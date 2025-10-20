@@ -69,10 +69,30 @@ python3 main.py --use_adaptive --dataset flickr --max_queries -1 --batch_size 12
 **💡 배치 처리 장점:**
 - **GPU 효율성**: 여러 쿼리의 임베딩을 동시에 생성
 - **속도 향상**: 단일 처리 대비 2-3배 빠름
-- **배치 크기**: 메모리가 충분하면 64-128 권장 (default: 32)
+- **배치 크기**: 메모리가 충분하면 64-128 권장 (default: 1000)
 - **단일 모드**: `--batch_size 1`로 비활성화 가능
 
-### 5. 특정 쿼리 인덱스 테스트
+### 5. GPU 메모리 제어
+
+```bash
+# GPU 메모리 50%만 사용
+python3 main.py --dataset mscoco --max_queries -1 --gpu_memory_fraction 0.5
+
+# FP16 (Mixed Precision) - 메모리 50% 절감
+python3 main.py --dataset flickr --max_queries -1 --use_fp16
+
+# 메모리 절약 + 배치 (최적화)
+python3 main.py --use_adaptive --dataset mscoco --max_queries -1 \
+  --use_fp16 --gpu_memory_fraction 0.7 --batch_size 128
+```
+
+**🎯 GPU 메모리 최적화:**
+- `--gpu_memory_fraction 0.5`: GPU 메모리 50%로 제한
+- `--use_fp16`: FP16 모드 - 메모리 50% 절감, 약간의 정확도 손실
+- **멀티 GPU 환경**: 여러 프로세스 동시 실행 가능
+- **OOM 오류 시**: `--gpu_memory_fraction 0.5 --use_fp16` 권장
+
+### 6. 특정 쿼리 인덱스 테스트
 
 ```bash
 python3 main.py --query_indices 0,100,1000,5000

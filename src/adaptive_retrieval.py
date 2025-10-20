@@ -20,11 +20,16 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         # Adaptive Retrieval 파라미터
         entropy_threshold: float = 2.0,
         concentration_threshold: float = 0.5,
-        top_k_tokens: int = 5,
+        top_k_tokens: int = 3,
         min_token_weight: float = 0.05,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
+        # GPU 제어 파라미터
+        gpu_memory_fraction: float = 1.0,
+        use_fp16: bool = False
     ):
-        super().__init__(data_path, device)
+        super().__init__(data_path, device, gpu_memory_fraction=gpu_memory_fraction, use_fp16=use_fp16)
+        self.gpu_memory_fraction = gpu_memory_fraction
+        self.use_fp16 = use_fp16
         
         # Adaptive Retrieval 전략 초기화
         print("Initializing Adaptive Retrieval Strategy...")
