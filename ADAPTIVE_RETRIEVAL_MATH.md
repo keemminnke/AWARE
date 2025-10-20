@@ -89,7 +89,7 @@ C = \{k \mid \text{POS}(k) \in \{\text{NOUN, VERB, ADJ, PROPN, NUM}\}\}
 \mathbf{w}_C = \{w_k' \mid k \in C\}, \quad |\mathbf{w}_C| = n_c
 \]
 
-### 📏 Metric 1: Attention Entropy
+### Metric 1: Attention Entropy
 
 Shannon entropy로 attention 분포의 불확실성 측정:
 
@@ -101,7 +101,7 @@ H(\mathbf{w}_C) = -\sum_{k \in C} w_k' \log(w_k' + \epsilon)
 - **낮은 \(H\)**: 소수 토큰에 집중 → **focused query**
 - **높은 \(H\)**: 여러 토큰에 분산 → **broad query**
 
-### 📊 Metric 2: Top-K Concentration
+### Metric 2: Top-K Concentration
 
 상위 \(K\)개 토큰의 attention 합 (기본값: \(K=3\)):
 
@@ -114,7 +114,7 @@ C_K = \sum_{i=1}^{K} w_{(i)}
 - **높은 \(C_K\)**: 상위 토큰에 집중 → **focused query**
 - **낮은 \(C_K\)**: 고르게 분산 → **broad query**
 
-### 📈 Metric 3: Max Attention
+### Metric 3: Max Attention
 
 \[
 w_{\max} = \max_{k \in C} w_k'

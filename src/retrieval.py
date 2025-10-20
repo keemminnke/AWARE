@@ -87,6 +87,20 @@ class CLIPRetriever(BaseRetriever):
             text_features = self.model.encode_text(text_tokens)
             text_features = F.normalize(text_features, p=2, dim=1)
             return text_features.cpu().numpy().astype(np.float32)
+    
+    def encode_text_batch(self, texts: List[str], batch_size: int = 32) -> np.ndarray:
+        """Encode multiple texts in batches for GPU efficiency"""
+        all_features = []
+        
+        for i in range(0, len(texts), batch_size):
+            batch_texts = texts[i:i + batch_size]
+            with torch.no_grad():
+                text_tokens = self.tokenizer(batch_texts, truncate=True).to(self.device)
+                text_features = self.model.encode_text(text_tokens)
+                text_features = F.normalize(text_features, p=2, dim=1)
+                all_features.append(text_features.cpu().numpy().astype(np.float32))
+        
+        return np.vstack(all_features) if all_features else np.array([], dtype=np.float32)
 
     def encode_image(self, image_path: str) -> np.ndarray:
         """Encode image using CLIP vision encoder"""

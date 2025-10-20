@@ -56,7 +56,23 @@ python3 main.py --use_adaptive --dataset mscoco --max_queries 10
 python3 main.py --use_adaptive --dataset flickr --max_queries -1
 ```
 
-### 4. 특정 쿼리 인덱스 테스트
+### 4. GPU 배치 모드 (속도 향상)
+
+```bash
+# 배치 크기 64로 빠르게 처리
+python3 main.py --dataset mscoco --max_queries -1 --batch_size 64
+
+# Adaptive + 배치 모드 (최고 성능)
+python3 main.py --use_adaptive --dataset flickr --max_queries -1 --batch_size 128
+```
+
+**💡 배치 처리 장점:**
+- **GPU 효율성**: 여러 쿼리의 임베딩을 동시에 생성
+- **속도 향상**: 단일 처리 대비 2-3배 빠름
+- **배치 크기**: 메모리가 충분하면 64-128 권장 (default: 32)
+- **단일 모드**: `--batch_size 1`로 비활성화 가능
+
+### 5. 특정 쿼리 인덱스 테스트
 
 ```bash
 python3 main.py --query_indices 0,100,1000,5000
