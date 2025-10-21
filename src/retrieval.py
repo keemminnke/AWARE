@@ -62,8 +62,15 @@ def safe_numpy_load(path):
 class CLIPRetriever(BaseRetriever):
     """CLIP (clip-vit-large-patch14-336) Retriever"""
 
-    def __init__(self, device: str = "cuda" if torch.cuda.is_available() else "cpu"):
+    def __init__(
+        self, 
+        device: str = "cuda" if torch.cuda.is_available() else "cpu",
+        gpu_memory_fraction: float = 1.0,
+        use_fp16: bool = False
+    ):
         super().__init__("clip-vit-large-patch14-336", device)
+        self.gpu_memory_fraction = gpu_memory_fraction
+        self.use_fp16 = use_fp16
         self.load_model()
         self.embedding_dim = (
             self.model.text_projection.shape[1]
@@ -74,8 +81,20 @@ class CLIPRetriever(BaseRetriever):
     def load_model(self):
         """Load CLIP model"""
         print("Loading CLIP model (ViT-L/14@336px)...")
+        
+        # GPU 메모리 제한 설정
+        if self.device == "cuda" and self.gpu_memory_fraction < 1.0:
+            torch.cuda.set_per_process_memory_fraction(self.gpu_memory_fraction, 0)
+            print(f"  → GPU 메모리 제한: {self.gpu_memory_fraction*100:.0f}%")
+        
         self.model, self.preprocess = clip.load("ViT-L/14@336px", device=self.device)
         self.model.eval()
+        
+        # Mixed precision (FP16) 활성화
+        if self.use_fp16 and self.device == "cuda":
+            self.model = self.model.half()
+            print("  → FP16 (Mixed Precision) 활성화 - 메모리 50% 절감")
+        
         self.tokenizer = clip.tokenize
         print("CLIP model loaded successfully!")
 
@@ -83,9 +102,41 @@ class CLIPRetriever(BaseRetriever):
         """Encode text using CLIP text encoder"""
         with torch.no_grad():
             text_tokens = self.tokenizer([text], truncate=True).to(self.device)
-            text_features = self.model.encode_text(text_tokens)
-            text_features = F.normalize(text_features, p=2, dim=1)
+            
+            # FP16 사용 시 autocast
+            if self.use_fp16 and self.device == "cuda":
+                with torch.cuda.amp.autocast():
+                    text_features = self.model.encode_text(text_tokens)
+            else:
+                text_features = self.model.encode_text(text_tokens)
+            
+            text_features = F.normalize(text_features.float(), p=2, dim=1)
             return text_features.cpu().numpy().astype(np.float32)
+    
+    def encode_text_batch(self, texts: List[str], batch_size: int = 32) -> np.ndarray:
+        """Encode multiple texts in batches for GPU efficiency"""
+        all_features = []
+        
+        for i in range(0, len(texts), batch_size):
+            batch_texts = texts[i:i + batch_size]
+            with torch.no_grad():
+                text_tokens = self.tokenizer(batch_texts, truncate=True).to(self.device)
+                
+                # FP16 사용 시 autocast
+                if self.use_fp16 and self.device == "cuda":
+                    with torch.cuda.amp.autocast():
+                        text_features = self.model.encode_text(text_tokens)
+                else:
+                    text_features = self.model.encode_text(text_tokens)
+                
+                text_features = F.normalize(text_features.float(), p=2, dim=1)
+                all_features.append(text_features.cpu().numpy().astype(np.float32))
+        
+        # GPU 메모리 정리 (배치 끝에 한번만)
+        if self.device == "cuda":
+            torch.cuda.empty_cache()
+        
+        return np.vstack(all_features) if all_features else np.array([], dtype=np.float32)
 
     def encode_image(self, image_path: str) -> np.ndarray:
         """Encode image using CLIP vision encoder"""
@@ -141,10 +192,14 @@ class RetrievalSystem:
         data_path: str = "data",
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
         use_gpu_faiss: bool = False,
+        gpu_memory_fraction: float = 1.0,
+        use_fp16: bool = False
     ):
         self.data_path = data_path
         self.device = device
         self.use_gpu_faiss = use_gpu_faiss
+        self.gpu_memory_fraction = gpu_memory_fraction
+        self.use_fp16 = use_fp16
         self.retrievers: Dict[str, BaseRetriever] = {}
         self.queries: List[Dict] = []
         self.image_embeddings: Dict[str, Dict[int | str, np.ndarray]] = defaultdict(
@@ -171,7 +226,11 @@ class RetrievalSystem:
     def initialize_retrievers(self):
         """Initialize all three retriever models"""
         print("Initializing retriever models...")
-        self.retrievers["CLIP"] = CLIPRetriever(self.device)
+        self.retrievers["CLIP"] = CLIPRetriever(
+            device=self.device,
+            gpu_memory_fraction=self.gpu_memory_fraction,
+            use_fp16=self.use_fp16
+        )
         print("All retriever models initialized!")
 
     def extract_image_embeddings(self, retriever_name: str, batch_size: int = 32):

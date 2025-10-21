@@ -43,20 +43,30 @@ data/
 │   └── results.csv
 ├── mscoco/
 │   ├── annotations/
-│   └── train2017/ 
+│   ├── train2017/
 └── anno.json
+└── clip_faiss_index.bin
+└── clip_global_image_embeddings.npy
+└── clip_global_image_paths.json
 ```
 #### Annotation Format
 `data/anno.json` 구조
 ```
-{
-  "img_id": 0,
-  "img_path": "data/mscoco/val2017/000000397133.jpg",
-  "captions": [
-    "A man is in a kitchen making pizzas.",
-    "A table with pies being made and a person standing near a wall with pots and pans hanging on the wall."
-  ]
-}, ...
+[
+  {
+    "img_id": 0,
+    "img_path": "data/mscoco/train2017/000000391895.jpg",
+    "captions": [
+      "A man with a red helmet on a small moped on a dirt road. ",
+      "Man riding a motor bike on a dirt road on the countryside.",
+      "A man riding on the back of a motorcycle.",
+      "A dirt path with a young person on a motor bike rests to the foreground of a verdant area with a bridge and a background of cloud-wreathed mountains. ",
+      "A man in a red shirt and a red hat is on a motorcycle on a hill side."
+    ],
+    "dataset": "mscoco"
+  }
+  , ...
+] 
 ```
 
 ### Inference 
@@ -115,10 +125,12 @@ ROOT
 │   │   └── results.csv
 │   ├── mscoco/
 │   │   ├── annotations/
-│   │   └── train2017/ 
+│   │   ├── train2017/
+│   │   └── val2017/
 │   └── anno.json
 ├── src/
-│   ├── dataset.py       
+│   ├── dataset.py   
+│   ├── dynamic.py      
 │   ├── embedding.py    
 │   ├── eval.py         
 │   ├── metrics.py      

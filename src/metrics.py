@@ -263,27 +263,16 @@ class RetrievalEvaluator:
 
             for query in data["captions"]:
 
-                # retrieved_paths, scores = retrieval_system.search_global(
-                #     retriever_name,
-                #     query,
-                #     k=max(k_values),
-                # )
-                retrieved_paths, scores = retrieval_system.search_by_dataset(
+                retrieved_paths, scores = retrieval_system.search_global(
                     retriever_name,
                     query,
-                    dataset_name,
                     k=max(k_values),
                 )
-
-                if not isinstance(retrieved_paths, (list, tuple)):
-                    print(
-                        f"[DEBUG] retrieved_paths type error: {type(retrieved_paths)} - value: {retrieved_paths}"
-                    )
-                    continue
 
                 relevant_items = self.get_relevant_items_from_labels(
                     data, retrieval_system.image_paths[retriever_name]["global"]
                 )
+
                 query_results = self.evaluate_single_query(
                     retrieved_paths, relevant_items, k_values
                 )
@@ -340,3 +329,26 @@ class RetrievalEvaluator:
                 print(
                     f"  Hit Count@{k}: {results[metric]:.4f} ± {results.get(f'{metric}_std', 0):.4f}"
                 )
+
+
+def create_evaluation_report(
+    retrieval_system, retriever_names: List[str] = ["CLIP", "BGE", "VLM2Vec"]
+):
+    """Create comprehensive evaluation report for all retrievers"""
+
+    evaluator = RetrievalEvaluator()
+    all_results = {}
+
+    for retriever_name in retriever_names:
+        if retriever_name in retrieval_system.retrievers:
+            print(f"\nEvaluating {retriever_name}...")
+            results = evaluator.evaluate_global(
+                retrieval_system, retriever_name, k_values
+            )
+
+            all_results[retriever_name] = results
+            evaluator.print_evaluation_results(results, retriever_name)
+        else:
+            print(f"Retriever {retriever_name} not found!")
+
+    return all_results
