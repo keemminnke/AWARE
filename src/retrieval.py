@@ -118,7 +118,6 @@ class CLIPRetriever(BaseRetriever):
                 outputs = self.model.text_model(
                     input_ids=inputs["input_ids"],
                     attention_mask=inputs["attention_mask"],
-                    return_dict=True,
                 )
 
         attention_mask = inputs["attention_mask"][0]
@@ -173,16 +172,23 @@ class CLIPRetriever(BaseRetriever):
                 outputs = self.model.text_model(
                     input_ids=inputs["input_ids"],
                     attention_mask=inputs["attention_mask"],
-                    return_dict=True,
                 )
 
         hidden_states = outputs.last_hidden_state[0, :valid_len, :].float()
-        projection = self.model.text_projection.float()
 
-        # Base embedding (EOS position)
+        # Base embedding (EOS position) - use standard CLIP pipeline
         last_token_index = int(torch.nonzero(attention_mask, as_tuple=False)[-1].item())
         base_hidden = outputs.last_hidden_state[0, last_token_index, :].float()
-        base_emb = torch.matmul(base_hidden, projection)
+        
+        # Apply text projection
+        if hasattr(self.model, 'text_projection') and self.model.text_projection is not None:
+            if isinstance(self.model.text_projection, torch.nn.Linear):
+                base_emb = self.model.text_projection(base_hidden)
+            else:  # Parameter/Tensor
+                base_emb = base_hidden @ self.model.text_projection
+        else:
+            base_emb = base_hidden
+            
         base_emb = F.normalize(base_emb, dim=0)
 
         # Prepare weights
@@ -200,11 +206,20 @@ class CLIPRetriever(BaseRetriever):
 
         weight_sum = weights.sum()
         if weight_sum <= 1e-6:
-            return base_emb.unsqueeze(0).cpu().numpy().astype(np.float32)
+            return base_emb.unsqueeze(0).detach().cpu().numpy().astype(np.float32)
 
         weights = weights / weight_sum
         weighted_hidden = (weights.unsqueeze(1) * hidden_states).sum(dim=0)
-        weighted_emb = torch.matmul(weighted_hidden, projection)
+        
+        # Apply text projection to weighted hidden state
+        if hasattr(self.model, 'text_projection') and self.model.text_projection is not None:
+            if isinstance(self.model.text_projection, torch.nn.Linear):
+                weighted_emb = self.model.text_projection(weighted_hidden)
+            else:  # Parameter/Tensor
+                weighted_emb = weighted_hidden @ self.model.text_projection
+        else:
+            weighted_emb = weighted_hidden
+            
         weighted_emb = F.normalize(weighted_emb, dim=0)
 
         if important_token_indices:
@@ -215,7 +230,7 @@ class CLIPRetriever(BaseRetriever):
         combined = (1.0 - adaptive_alpha) * base_emb + adaptive_alpha * weighted_emb
         combined = F.normalize(combined, dim=0)
 
-        return combined.unsqueeze(0).cpu().numpy().astype(np.float32)
+        return combined.unsqueeze(0).detach().cpu().numpy().astype(np.float32)
 
     def encode_text(self, text: str) -> np.ndarray:
         inputs = self.tokenizer(
