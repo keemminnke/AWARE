@@ -268,60 +268,84 @@ class CLIPAttentionAnalyzer:
 
 class AdaptiveRetrievalStrategy:
     """
-    Attention 기반 동적 검색 전략 결정 및 쿼리 재구성
+    RIND 기반 동적 검색 전략 결정 및 가중치 적용
+    
+    RIND (Retrieval-Informed Next-token Detection):
+    각 토큰에 대해 uncertainty, significance, semantics를 결합한 종합 점수로 평가
     """
     
     def __init__(
         self,
         attention_analyzer: CLIPAttentionAnalyzer,
-        # 전역 vs 영역 검색 결정 임계값
-        entropy_threshold: float = 2.0,  # 엔트로피 낮으면 focused query → 영역 검색
-        concentration_threshold: float = 0.5,  # 상위 3개 집중도 높으면 → 영역 검색
-        # 쿼리 재구성 파라미터
-        top_k_tokens: int = 3,  # 상위 k개 토큰 사용
-        min_token_weight: float = 0.05,  # 최소 토큰 가중치
+        # 가중치 적용 파라미터
+        min_token_weight: float = 0.05,  # 최소 RIND 점수 (이 값 이상인 모든 토큰에 가중치 적용)
+        # RIND 전략 결정 파라미터
+        rind_threshold: float = 0.015,  # RIND 점수 임계값 (이 값 이상이면 weighted 전략)
     ):
         self.analyzer = attention_analyzer
-        self.entropy_threshold = entropy_threshold
-        self.concentration_threshold = concentration_threshold
-        self.top_k_tokens = top_k_tokens
         self.min_token_weight = min_token_weight
+        self.rind_threshold = rind_threshold
     
-    def decide_retrieval_strategy(
-        self, 
+    def compute_rind_scores(
+        self,
         text: str,
-        verbose: bool = False
-    ) -> Tuple[str, Dict]:
+        doc: Optional[spacy.tokens.Doc] = None
+    ) -> Dict[int, Dict[str, float]]:
         """
-        쿼리 분석 후 전역 vs 집중 검색 결정
+        RIND 방식으로 각 토큰의 종합 점수 계산
+        
+        SRIND(ti) = Hi × amax(i) × si
+        
+        where:
+        - Hi: 토큰의 uncertainty (attention weight를 entropy로 근사)
+        - amax(i): 토큰의 significance (attention weight)
+        - si: 토큰의 semantic contribution (0 or 1, stopwords 필터)
         
         Returns:
-            strategy: "global" or "focused"
-            metrics: 분석 지표들
+            {token_idx: {'rind_score', 'entropy', 'attention', 'semantic'}}
         """
-        doc = self.analyzer.nlp(text)
-        metrics = self.analyzer.analyze_query_complexity(text, doc)
+        if doc is None:
+            doc = self.analyzer.nlp(text)
         
-        # 결정 로직: 
-        # 1. 엔트로피가 낮고 (focused query)
-        # 2. 상위 토큰 집중도가 높으면 → 집중 검색
-        use_focused_search = (
-            metrics['attention_entropy'] < self.entropy_threshold and
-            metrics['top3_concentration'] > self.concentration_threshold
-        )
+        weights = self.analyzer.clip_token_weights_for_spacy(text, doc)
         
-        strategy = "focused" if use_focused_search else "global"
+        # spaCy의 stopwords 사용
+        from spacy.lang.en.stop_words import STOP_WORDS
         
-        if verbose:
-            print(f"\n=== Query Analysis ===")
-            print(f"Query: {text[:80]}...")
-            print(f"Metrics:")
-            for k, v in metrics.items():
-                print(f"  {k}: {v:.4f}")
-            print(f"Strategy: {strategy.upper()}")
-            print("=" * 50)
+        token_scores = {}
         
-        return strategy, metrics
+        for t in doc:
+            # Semantic contribution (si)
+            # 콘텐츠 토큰이고 stopword가 아니면 1, 아니면 0
+            is_content = t.pos_ in ["NOUN", "VERB", "ADJ", "PROPN", "NUM"]
+            is_not_stopword = t.text.lower() not in STOP_WORDS
+            si = 1.0 if (is_content and is_not_stopword) else 0.0
+            
+            # Attention weight (amax(i))
+            # CLIP attention weight를 significance로 사용
+            amax_i = weights.get(t.i, 0.0)
+            
+            # Uncertainty (Hi)
+            # 각 토큰의 attention weight를 entropy로 근사
+            # weight가 높으면 uncertainty가 낮음 (확실함)
+            # weight가 낮으면 uncertainty가 높음 (불확실함)
+            # Hi = -w*log(w) - (1-w)*log(1-w) 형태로 계산
+            w = min(0.9999, max(0.0001, amax_i))  # 수치 안정성
+            Hi = -(w * np.log(w) + (1-w) * np.log(1-w))
+            
+            # RIND 종합 점수
+            rind_score = Hi * amax_i * si
+            
+            token_scores[t.i] = {
+                'rind_score': float(rind_score),
+                'entropy': float(Hi),
+                'attention': float(amax_i),
+                'semantic': float(si),
+                'token_text': t.text,
+                'pos': t.pos_
+            }
+        
+        return token_scores
     
     def extract_key_tokens(
         self,
@@ -329,64 +353,32 @@ class AdaptiveRetrievalStrategy:
         doc: Optional[spacy.tokens.Doc] = None
     ) -> List[Tuple[str, float, str]]:
         """
-        Attention score가 높은 중요 토큰 추출
+        RIND 점수가 높은 중요 토큰 추출
         
         Returns:
-            [(token_text, weight, pos_tag), ...] sorted by weight (descending)
+            [(token_text, rind_score, pos_tag), ...] sorted by RIND score (descending)
         """
         if doc is None:
             doc = self.analyzer.nlp(text)
         
-        weights = self.analyzer.clip_token_weights_for_spacy(text, doc)
+        # RIND 점수 계산
+        token_scores = self.compute_rind_scores(text, doc)
         
-        # 콘텐츠 토큰만 추출 (NOUN, VERB, ADJ, PROPN, NUM)
+        # RIND 점수로 정렬
         key_tokens = []
-        for t in doc:
-            if t.pos_ in ["NOUN", "VERB", "ADJ", "PROPN", "NUM"]:
-                if weights[t.i] >= self.min_token_weight:
-                    key_tokens.append((t.text, weights[t.i], t.pos_))
+        for idx, score_info in token_scores.items():
+            if score_info['rind_score'] >= self.min_token_weight:
+                key_tokens.append((
+                    score_info['token_text'],
+                    score_info['rind_score'],
+                    score_info['pos']
+                ))
         
-        # 가중치 내림차순 정렬
+        # RIND 점수 내림차순 정렬
         key_tokens.sort(key=lambda x: x[1], reverse=True)
         
-        return key_tokens[:self.top_k_tokens]
-    
-    def reconstruct_query(
-        self,
-        text: str,
-        preserve_order: bool = True
-    ) -> str:
-        """
-        Attention score 높은 토큰으로 쿼리 재구성
-        
-        Args:
-            text: 원본 쿼리
-            preserve_order: True이면 원문 순서 유지, False이면 중요도 순
-            
-        Returns:
-            재구성된 쿼리 문자열
-        """
-        doc = self.analyzer.nlp(text)
-        weights = self.analyzer.clip_token_weights_for_spacy(text, doc)
-        
-        # 중요 토큰 선택
-        selected_tokens = []
-        for t in doc:
-            if t.pos_ in ["NOUN", "VERB", "ADJ", "PROPN", "NUM"]:
-                if weights[t.i] >= self.min_token_weight:
-                    selected_tokens.append((t.i, t.text, weights[t.i]))
-        
-        # 상위 k개만
-        selected_tokens.sort(key=lambda x: x[2], reverse=True)
-        selected_tokens = selected_tokens[:self.top_k_tokens]
-        
-        if preserve_order:
-            # 원문 순서 유지
-            selected_tokens.sort(key=lambda x: x[0])
-            return " ".join([text for _, text, _ in selected_tokens])
-        else:
-            # 중요도 순
-            return " ".join([text for _, text, _ in selected_tokens])
+        # min_token_weight 이상인 모든 토큰 반환 (top_k 제한 없음)
+        return key_tokens
     
     def process_query(
         self,
@@ -394,168 +386,94 @@ class AdaptiveRetrievalStrategy:
         verbose: bool = False
     ) -> Dict:
         """
-        쿼리 전체 처리: 전략 결정 + 쿼리 재구성
+        RIND 기반 쿼리 분석 및 전략 결정
+        
+        1. 각 토큰의 RIND 점수 계산: S(ti) = Hi × amax(i) × si
+        2. 최대 RIND 점수가 임계값을 넘으면 weighted 전략 사용
+        3. 중요 토큰(RIND 점수 높은 토큰) 반환
         
         Returns:
             {
                 'original_query': str,
-                'strategy': str,  # "global" or "focused"
-                'reconstructed_query': str,  # 집중 검색 시 사용할 쿼리
-                'key_tokens': List[Tuple],
-                'metrics': Dict
+                'strategy': str,  # "weighted" or "global" (RIND 점수로 결정)
+                'reconstructed_query': str,  # 원문 유지
+                'key_tokens': List[Tuple],  # (token, rind_score, pos)
+                'metrics': Dict,
+                'max_rind_score': float,  # 최대 RIND 점수
+                'mean_rind_score': float  # 평균 RIND 점수
             }
         """
-        strategy, metrics = self.decide_retrieval_strategy(text, verbose=False)
+        doc = self.analyzer.nlp(text)
+        
+        # RIND 점수 계산
+        token_scores = self.compute_rind_scores(text, doc)
+        
+        # 중요 토큰 추출 (RIND 점수 기반)
+        key_tokens = self.extract_key_tokens(text, doc)
+        
+        # RIND 점수로 전략 결정
+        # 최대 RIND 점수가 임계값을 넘으면 weighted 전략 사용
+        rind_scores = [s['rind_score'] for s in token_scores.values() if s['rind_score'] > 0]
+        
+        if rind_scores:
+            max_rind_score = max(rind_scores)
+            mean_rind_score = np.mean(rind_scores)
+        else:
+            max_rind_score = 0.0
+            mean_rind_score = 0.0
+        
+        # 전략 결정: RIND 점수가 임계값을 넘으면 weighted
+        actual_strategy = "weighted" if max_rind_score >= self.rind_threshold else "global"
         
         result = {
             'original_query': text,
-            'strategy': strategy,
-            'reconstructed_query': text,  # 기본값
-            'key_tokens': [],
-            'metrics': metrics
+            'strategy': actual_strategy,
+            'reconstructed_query': text,  # 원문 유지
+            'key_tokens': key_tokens,
+            'max_rind_score': float(max_rind_score),
+            'mean_rind_score': float(mean_rind_score),
+            'rind_threshold': self.rind_threshold
         }
-        
-        if strategy == "focused":
-            # 집중 검색 시 쿼리 재구성
-            key_tokens = self.extract_key_tokens(text)
-            reconstructed = self.reconstruct_query(text, preserve_order=True)
-            
-            result['reconstructed_query'] = reconstructed
-            result['key_tokens'] = key_tokens
         
         if verbose:
             print(f"\n{'='*60}")
             print(f"Original Query: {text}")
-            print(f"Strategy: {strategy.upper()}")
-            print(f"\nMetrics:")
-            for k, v in metrics.items():
-                print(f"  {k}: {v:.4f}")
+            print(f"\nRIND Analysis:")
+            print(f"  Max RIND Score:  {max_rind_score:.6f}")
+            print(f"  Mean RIND Score: {mean_rind_score:.6f}")
+            print(f"  Threshold:       {self.rind_threshold:.6f}")
+            print(f"  Strategy: {actual_strategy.upper()} ({'Threshold exceeded' if actual_strategy == 'weighted' else 'Below threshold'})")
             
-            if strategy == "focused":
-                print(f"\nKey Tokens (top {self.top_k_tokens}):")
-                for token, weight, pos in result['key_tokens']:
-                    print(f"  - {token:15s} (weight={weight:.4f}, pos={pos})")
-                print(f"\nReconstructed Query: {result['reconstructed_query']}")
+            if key_tokens:
+                print(f"\nKey Tokens ({len(key_tokens)}개, by RIND score):")
+                for token, rind_score, pos in key_tokens:
+                    # 해당 토큰의 상세 정보 찾기
+                    for idx, score_info in token_scores.items():
+                        if score_info['token_text'] == token:
+                            print(f"  - {token:15s} | RIND={rind_score:.6f} | H={score_info['entropy']:.3f} × a={score_info['attention']:.3f} × s={score_info['semantic']:.0f} | {pos}")
+                            break
+            else:
+                print(f"\nKey Tokens: (없음)")
             print(f"{'='*60}\n")
         
         return result
     
-    def process_query_batch(
-        self,
-        texts: List[str],
-        verbose: bool = False
-    ) -> List[Dict]:
-        """
-        여러 쿼리를 배치로 처리 (GPU 효율성 향상!)
-        
-        Args:
-            texts: 쿼리 문자열 리스트
-            verbose: 상세 출력 여부
-            
-        Returns:
-            List of result dicts (same format as process_query)
-        """
-        if not texts:
-            return []
-        
-        # 1. SpaCy 문서 배치 처리 (CPU 병렬화)
-        docs = list(self.analyzer.nlp.pipe(texts))
-        
-        # 2. CLIP attention 배치 계산 (GPU로 한번에!)
-        batch_weights = self.analyzer.clip_token_weights_for_spacy_batch(texts, docs)
-        
-        # 3. 각 쿼리별로 메트릭 계산 및 전략 결정
-        results = []
-        for text, doc, weights in zip(texts, docs, batch_weights):
-            # analyze_query_complexity 대신 직접 계산 (weights를 재사용)
-            content_tokens = [
-                (t.i, t.text, t.pos_) 
-                for t in doc 
-                if t.pos_ not in ["PUNCT", "SPACE", "DET", "ADP"] and t.text.strip()
-            ]
-            
-            if content_tokens:
-                content_weights = [weights.get(i, 0.0) for i, _, _ in content_tokens]
-                
-                # Entropy 계산
-                probs = np.array(content_weights) + 1e-9
-                probs = probs / probs.sum()
-                attention_entropy = -np.sum(probs * np.log(probs))
-                
-                # Top-3 concentration
-                sorted_weights = sorted(content_weights, reverse=True)
-                top3_concentration = sum(sorted_weights[:3]) if len(sorted_weights) >= 3 else sum(sorted_weights)
-                
-                metrics = {
-                    'attention_entropy': attention_entropy,
-                    'max_attention': max(content_weights),
-                    'top3_concentration': top3_concentration,
-                    'content_token_ratio': len(content_tokens) / len(doc) if len(doc) > 0 else 0.0
-                }
-            else:
-                metrics = {
-                    'attention_entropy': 0.0,
-                    'max_attention': 0.0,
-                    'top3_concentration': 0.0,
-                    'content_token_ratio': 0.0
-                }
-            
-            # 전략 결정
-            if (metrics['attention_entropy'] < self.entropy_threshold and 
-                metrics['top3_concentration'] >= self.concentration_threshold):
-                strategy = "focused"
-            else:
-                strategy = "global"
-            
-            result = {
-                'original_query': text,
-                'strategy': strategy,
-                'reconstructed_query': text,
-                'key_tokens': [],
-                'metrics': metrics
-            }
-            
-            if strategy == "focused":
-                # 집중 검색 시 쿼리 재구성 (weights 재사용)
-                key_tokens = self._extract_key_tokens_with_weights(doc, weights)
-                reconstructed = self.reconstruct_query(text, preserve_order=True)
-                
-                result['reconstructed_query'] = reconstructed
-                result['key_tokens'] = key_tokens
-            
-            results.append(result)
-        
-        return results
-    
-    def _extract_key_tokens_with_weights(
-        self,
-        doc: spacy.tokens.Doc,
-        weights: Dict[int, float]
-    ) -> List[Tuple[str, float, str]]:
-        """weights를 재사용하여 키 토큰 추출 (중복 계산 방지)"""
-        content_tokens = [
-            (t.i, t.text, t.pos_, weights.get(t.i, 0.0))
-            for t in doc
-            if t.pos_ not in ["PUNCT", "SPACE", "DET", "ADP"] and t.text.strip()
-        ]
-        
-        # 가중치로 정렬 후 상위 k개 선택
-        filtered = [(text, w, pos) for _, text, pos, w in content_tokens if w >= self.min_token_weight]
-        filtered.sort(key=lambda x: x[1], reverse=True)
-        
-        return filtered[:self.top_k_tokens]
 
 
 def create_adaptive_retrieval_strategy(
     clip_model_name: str = "openai/clip-vit-large-patch14",
     device: str = "cuda",
-    entropy_threshold: float = 2.0,
-    concentration_threshold: float = 0.5,
-    top_k_tokens: int = 3,
     min_token_weight: float = 0.05,
+    rind_threshold: float = 0.015,
 ) -> AdaptiveRetrievalStrategy:
     """
-    Adaptive Retrieval Strategy 인스턴스 생성 헬퍼 함수
+    RIND 기반 Adaptive Retrieval Strategy 인스턴스 생성
+    
+    Args:
+        clip_model_name: CLIP 모델명
+        device: 디바이스
+        min_token_weight: 최소 RIND 점수 (이 값 이상인 모든 토큰에 가중치 적용)
+        rind_threshold: 전략 결정 임계값 (max RIND score >= threshold → weighted)
     """
     analyzer = CLIPAttentionAnalyzer(
         model_name=clip_model_name,
@@ -565,10 +483,8 @@ def create_adaptive_retrieval_strategy(
     
     strategy = AdaptiveRetrievalStrategy(
         attention_analyzer=analyzer,
-        entropy_threshold=entropy_threshold,
-        concentration_threshold=concentration_threshold,
-        top_k_tokens=top_k_tokens,
         min_token_weight=min_token_weight,
+        rind_threshold=rind_threshold,
     )
     
     return strategy

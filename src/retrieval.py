@@ -98,6 +98,155 @@ class CLIPRetriever(BaseRetriever):
         self.tokenizer = clip.tokenize
         print("CLIP model loaded successfully!")
 
+    def get_token_embeddings(self, text: str) -> Tuple[torch.Tensor, List[str]]:
+        """
+        CLIP text encoder의 토큰별 임베딩 추출
+        
+        Returns:
+            token_embeddings: [num_tokens, hidden_dim] 각 토큰의 임베딩
+            tokens: 토큰 문자열 리스트
+        """
+        with torch.no_grad():
+            # 토큰화
+            text_tokens = self.tokenizer([text], truncate=True).to(self.device)
+            
+            # CLIP의 text encoder를 통과 (마지막 projection 전)
+            # CLIP 구조: token_embedding -> transformer -> projection
+            x = self.model.token_embedding(text_tokens).type(self.model.dtype)  # [batch, n_ctx, d_model]
+            x = x + self.model.positional_embedding.type(self.model.dtype)
+            x = x.permute(1, 0, 2)  # NLD -> LND
+            x = self.model.transformer(x)
+            x = x.permute(1, 0, 2)  # LND -> NLD
+            x = self.model.ln_final(x).type(self.model.dtype)
+            
+            # [batch, n_ctx, d_model] -> [n_ctx, d_model]
+            token_embeddings = x[0]
+            
+            # 실제 사용된 토큰 문자열 추출 (디코딩)
+            tokens_ids = text_tokens[0].cpu().numpy()
+            # CLIP tokenizer는 BPE 기반이므로 단순 디코딩
+            # 실제 토큰 개수만큼만 반환 (padding 제외)
+            valid_tokens = []
+            for i, token_id in enumerate(tokens_ids):
+                if token_id == 0 and i > 0:  # padding token
+                    break
+                valid_tokens.append(i)
+            
+            return token_embeddings[:len(valid_tokens)], valid_tokens
+    
+    def encode_text_weighted(
+        self,
+        text: str,
+        token_weights: Optional[np.ndarray] = None,
+        important_token_indices: Optional[List[int]] = None,
+        boost_factor: float = 2.0,
+        blend_alpha: float = 0.3
+    ) -> np.ndarray:
+        """
+        가중치가 적용된 텍스트 임베딩 생성
+        
+        전략: 표준 EOS 기반 임베딩을 먼저 추출하고, 중요 토큰 임베딩으로 보정
+        blend = (1-α)*base_emb + α*weighted_emb
+        
+        Args:
+            text: 입력 텍스트
+            token_weights: 각 토큰의 가중치 [num_tokens]. None이면 균등 가중치
+            important_token_indices: 강조할 토큰의 인덱스 리스트. token_weights가 None일 때 사용
+            boost_factor: important_token_indices에 적용할 가중치 배율
+            blend_alpha: 블렌딩 비율 (0=base only, 1=weighted only)
+            
+        Returns:
+            weighted_embedding: 가중치가 적용된 텍스트 임베딩
+        """
+        # 중요 토큰이 없으면 원래 CLIP encode_text() 사용
+        # EOS 기반 임베딩이 유지되어 기본 성능 보존
+        if (token_weights is None and 
+            (important_token_indices is None or len(important_token_indices) == 0)):
+            return self.encode_text(text)
+        
+        with torch.no_grad():
+            text_tokens = self.tokenizer([text], truncate=True).to(self.device)
+            
+            # 1. 표준 EOS 기반 임베딩 추출 (CLIP 원래 방식)
+            base_emb = self.model.encode_text(text_tokens)
+            base_emb = F.normalize(base_emb.float(), p=2, dim=1)
+            
+            # 2. 토큰별 임베딩 추출 (가중치 적용용)
+            # FP16 사용 시 autocast
+            if self.use_fp16 and self.device == "cuda":
+                with torch.cuda.amp.autocast():
+                    x = self.model.token_embedding(text_tokens).type(self.model.dtype)
+                    x = x + self.model.positional_embedding.type(self.model.dtype)
+                    x = x.permute(1, 0, 2)  # NLD -> LND
+                    x = self.model.transformer(x)
+                    x = x.permute(1, 0, 2)  # LND -> NLD
+                    x = self.model.ln_final(x).type(self.model.dtype)
+            else:
+                x = self.model.token_embedding(text_tokens).type(self.model.dtype)
+                x = x + self.model.positional_embedding.type(self.model.dtype)
+                x = x.permute(1, 0, 2)
+                x = self.model.transformer(x)
+                x = x.permute(1, 0, 2)
+                x = self.model.ln_final(x).type(self.model.dtype)
+            
+            # [batch, n_ctx, d_model] -> [n_ctx, d_model]
+            token_embeddings = x[0]
+            
+            # 3. 실제 유효한 토큰 수 계산
+            tokens_ids = text_tokens[0].cpu().numpy()
+            num_valid_tokens = len(tokens_ids)
+            for i, token_id in enumerate(tokens_ids):
+                if token_id == 0:  # padding 시작
+                    num_valid_tokens = i
+                    break
+            
+            # 4. 가중치 설정
+            if token_weights is not None:
+                # 명시적 가중치가 주어진 경우
+                if len(token_weights) != num_valid_tokens:
+                    if len(token_weights) < num_valid_tokens:
+                        token_weights = np.concatenate([
+                            token_weights,
+                            np.ones(num_valid_tokens - len(token_weights))
+                        ])
+                    else:
+                        token_weights = token_weights[:num_valid_tokens]
+                
+                weights = torch.tensor(token_weights, 
+                                      dtype=torch.float32, device=self.device)
+            elif important_token_indices is not None:
+                # 중요 토큰 인덱스가 주어진 경우
+                weights = torch.ones(num_valid_tokens, dtype=torch.float32, device=self.device)
+                for idx in important_token_indices:
+                    if 0 <= idx < num_valid_tokens:
+                        weights[idx] = boost_factor
+            else:
+                # 균등 가중치 (기본)
+                weights = torch.ones(num_valid_tokens, dtype=torch.float32, device=self.device)
+            
+            # 5. 가중치 정규화
+            weights = weights / weights.sum()
+            
+            # 6. Weighted pooling으로 토큰 임베딩 집계
+            weighted_emb = (weights.unsqueeze(1) * token_embeddings[:num_valid_tokens]).sum(dim=0)
+            
+            # 7. CLIP의 text projection 적용
+            if self.model.text_projection is not None:
+                weighted_emb = weighted_emb.type(self.model.text_projection.dtype)
+                weighted_emb = weighted_emb @ self.model.text_projection
+            
+            # 8. 정규화
+            weighted_emb = F.normalize(weighted_emb.unsqueeze(0).float(), p=2, dim=1)
+            
+            # 9. 블렌딩: (1-α)*base + α*weighted
+            # base_emb와 weighted_emb가 모두 정규화되어 있으므로 안전
+            blended_emb = (1.0 - blend_alpha) * base_emb + blend_alpha * weighted_emb
+            
+            # 10. 최종 정규화
+            blended_emb = F.normalize(blended_emb, p=2, dim=1)
+            
+            return blended_emb.cpu().numpy().astype(np.float32)
+
     def encode_text(self, text: str) -> np.ndarray:
         """Encode text using CLIP text encoder"""
         with torch.no_grad():
@@ -401,6 +550,75 @@ class RetrievalSystem:
         retrieved_paths = [all_paths[idx] for idx in indices[0]]
 
         return retrieved_paths, scores[0]
+    
+    def search_global_weighted(
+        self, 
+        retriever_name: str, 
+        text_query: str, 
+        token_weights: Optional[np.ndarray] = None,
+        important_token_indices: Optional[List[int]] = None,
+        boost_factor: float = 2.0,
+        k: int = 5,
+        dataset_name: Optional[str] = None
+    ) -> Tuple[List[str], np.ndarray]:
+        """
+        가중치가 적용된 쿼리로 전역/데이터셋별 검색
+        
+        Args:
+            retriever_name: 사용할 retriever 이름
+            text_query: 원본 쿼리 텍스트 (잘라지지 않음!)
+            token_weights: 각 토큰의 명시적 가중치
+            important_token_indices: 강조할 토큰의 인덱스 리스트
+            boost_factor: 중요 토큰에 적용할 가중치 배율
+            k: 검색할 결과 개수
+            dataset_name: 데이터셋 이름 (None이면 전역 검색)
+            
+        Returns:
+            (retrieved_paths, scores)
+        """
+        if (
+            retriever_name not in self.faiss_indices
+            or self.faiss_indices[retriever_name] is None
+        ):
+            raise ValueError(
+                f"FAISS index for {retriever_name} is not built or is None."
+            )
+
+        # 가중치가 적용된 쿼리 임베딩 생성
+        query_emb = self.retrievers[retriever_name].encode_text_weighted(
+            text_query, 
+            token_weights=token_weights,
+            important_token_indices=important_token_indices,
+            boost_factor=boost_factor
+        )
+        faiss.normalize_L2(query_emb)
+
+        all_paths = self.image_paths[retriever_name]["global"]
+        
+        # Dataset 필터링이 필요한 경우
+        if dataset_name:
+            candidate_idx = [i for i, path in enumerate(all_paths) if dataset_name in path]
+            if not candidate_idx:
+                return [], np.array([])
+            
+            candidate_embs = self.image_embeddings[retriever_name]["global"][candidate_idx]
+            
+            dimension = candidate_embs.shape[1]
+            index = faiss.IndexFlatIP(dimension)
+            faiss.normalize_L2(candidate_embs)
+            index.add(candidate_embs)
+            
+            scores, indices = index.search(query_emb, k)
+            retrieved_paths = [all_paths[candidate_idx[i]] for i in indices[0]]
+            
+            return retrieved_paths, scores[0]
+        else:
+            # 전역 검색
+            index = self.faiss_indices[retriever_name]
+            scores, indices = index.search(query_emb, k)
+            retrieved_paths = [all_paths[idx] for idx in indices[0]]
+            
+            return retrieved_paths, scores[0]
 
     def search_by_dataset(
         self, retriever_name: str, text_query: str, dataset_name: str, k: int = 5

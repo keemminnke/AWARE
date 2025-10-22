@@ -43,7 +43,8 @@ def process_batch(
         k=search_k,
         verbose=False,
         dataset_name=args.dataset,
-        use_adaptive_strategy=args.use_adaptive,
+        use_weighted_query=args.use_adaptive,
+        boost_factor=args.boost_factor,
         batch_size=args.batch_size,
     )
     end_time = time.time()
@@ -111,7 +112,7 @@ def test_adaptive_search(args):
 
     print("\n" + "=" * 80)
     if args.use_adaptive:
-        print("Adaptive Retrieval System - Test (임계값 기반 전략 선택)")
+        print("Weighted Adaptive Retrieval System - Test (가중치 기반 검색)")
     else:
         print("Standard Retrieval System - Test (일반 Global Search)")
 
@@ -123,10 +124,8 @@ def test_adaptive_search(args):
     print(f"\n[1] 시스템 초기화...")
     system = AdaptiveRetrievalSystem(
         data_path=args.data_path,
-        entropy_threshold=args.entropy_threshold,
-        concentration_threshold=args.concentration_threshold,
-        top_k_tokens=args.top_k_tokens,
         min_token_weight=args.min_token_weight,
+        rind_threshold=args.rind_threshold,
         gpu_memory_fraction=args.gpu_memory_fraction,
         use_fp16=args.use_fp16,
     )
@@ -213,7 +212,7 @@ def test_adaptive_search(args):
     evaluator = RetrievalEvaluator()
     all_metrics = []
     mrr_scores = []
-    strategy_counts = {"global": 0, "focused": 0}
+    strategy_counts = {"global": 0, "weighted": 0}
 
     # 배치 처리 모드 (batch_size > 1)
     if args.batch_size > 1:
@@ -285,7 +284,7 @@ def test_adaptive_search(args):
                     )
                     print(f"\n{'─'*80}")
                     print(
-                        f"📈 누적 평균 ({query_count}개): "
+                        f"누적 평균 ({query_count}개): "
                         f"Recall@{args.top_k}={avg_recall:.1f}% | "
                         f"NDCG@{args.top_k}={avg_ndcg:.1f}% | "
                         f"MRR={avg_mrr:.4f}"
@@ -338,7 +337,8 @@ def test_adaptive_search(args):
                 k=search_k,
                 verbose=args.verbose,
                 dataset_name=args.dataset,  # 데이터셋 필터링 추가
-                use_adaptive_strategy=args.use_adaptive,  # Adaptive 전략 사용 여부
+                use_weighted_query=args.use_adaptive,  # 가중치 쿼리 사용 여부
+                boost_factor=args.boost_factor,
             )
 
             # 전략 카운트 업데이트
@@ -354,17 +354,20 @@ def test_adaptive_search(args):
                     print(f"\n전략: {info['strategy'].upper()} (Standard)")
 
                 if not args.verbose and info.get("adaptive_enabled", True):
-                    if info["metrics"]["attention_entropy"] is not None:
-                        print(f"메트릭:")
+                    if info.get("max_rind_score") is not None:
+                        print(f"RIND 분석:")
                         print(
-                            f"  - Entropy: {info['metrics']['attention_entropy']:.4f}"
+                            f"  - Max RIND Score: {info['max_rind_score']:.6f}"
                         )
                         print(
-                            f"  - Concentration: {info['metrics']['top3_concentration']:.4f}"
+                            f"  - Threshold: {info.get('rind_threshold', 0.015):.6f}"
                         )
 
-                if info["strategy"] == "focused":
-                    print(f"재구성된 쿼리: '{info['reconstructed_query']}'")
+                if info["strategy"] == "weighted":
+                    print(f"원문 쿼리 유지: '{info['original_query']}'")
+                    if info.get('important_token_indices'):
+                        print(f"강조된 토큰 인덱스: {info['important_token_indices']}")
+                        print(f"Boost Factor: {info['boost_factor']}")
 
                 print(f"\nTop {min(args.top_k, len(paths))} 검색 결과:")
                 for i, (path, score) in enumerate(zip(paths, scores)):
@@ -390,7 +393,7 @@ def test_adaptive_search(args):
                 mrr_scores.append(1.0 / gt_rank)
                 if not use_progress_bar:
                     print(
-                        f"\n📊 성능: Recall@{args.top_k}={query_metrics[f'recall@{args.top_k}']:.1f}% | "
+                        f"\n성능: Recall@{args.top_k}={query_metrics[f'recall@{args.top_k}']:.1f}% | "
                         f"NDCG@{args.top_k}={query_metrics[f'ndcg@{args.top_k}']:.1f}% | "
                         f"GT_Rank={gt_rank}"
                     )
@@ -398,7 +401,7 @@ def test_adaptive_search(args):
                 mrr_scores.append(0.0)
                 if not use_progress_bar:
                     print(
-                        f"\n📊 성능: Recall@{args.top_k}={query_metrics[f'recall@{args.top_k}']:.1f}% | "
+                        f"\n성능: Recall@{args.top_k}={query_metrics[f'recall@{args.top_k}']:.1f}% | "
                         f"NDCG@{args.top_k}={query_metrics[f'ndcg@{args.top_k}']:.1f}% | "
                         f"GT_Rank=N/A (not in top-{args.top_k})"
                     )
@@ -434,7 +437,7 @@ def test_adaptive_search(args):
                     )
                     print(f"\n{'─'*80}")
                     print(
-                        f"📈 누적 평균 ({query_count}개): "
+                        f" 누적 평균 ({query_count}개): "
                         f"Recall@{args.top_k}={avg_recall:.1f}% | "
                         f"NDCG@{args.top_k}={avg_ndcg:.1f}% | "
                         f"MRR={avg_mrr:.4f}"
@@ -451,7 +454,7 @@ def test_adaptive_search(args):
 
     if len(all_metrics) > 0:
         print("\n" + "=" * 80)
-        print(f"📊 최종 성능 평가 결과 (총 {len(all_metrics)}개 쿼리)")
+        print(f"최종 성능 평가 결과 (총 {len(all_metrics)}개 쿼리)")
         print("=" * 80)
 
         # 모든 k 값에 대해 평균 계산
@@ -491,16 +494,16 @@ def test_adaptive_search(args):
 
         # 전략 분포 (Adaptive 모드일 때)
         if args.use_adaptive:
-            total_queries = strategy_counts["global"] + strategy_counts["focused"]
+            total_queries = strategy_counts["global"] + strategy_counts["weighted"]
             if total_queries > 0:
                 global_pct = 100 * strategy_counts["global"] / total_queries
-                focused_pct = 100 * strategy_counts["focused"] / total_queries
+                weighted_pct = 100 * strategy_counts["weighted"] / total_queries
                 print(f"\n전략 분포:")
                 print(
                     f"  • Global:   {strategy_counts['global']:3d}개 ({global_pct:5.1f}%)"
                 )
                 print(
-                    f"  • Focused:  {strategy_counts['focused']:3d}개 ({focused_pct:5.1f}%)"
+                    f"  • Weighted: {strategy_counts['weighted']:3d}개 ({weighted_pct:5.1f}%)"
                 )
 
         # 순위 분포
@@ -533,7 +536,7 @@ def test_adaptive_search(args):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Adaptive Retrieval System - 데이터셋 기반 검색 테스트",
+        description="Weighted Adaptive Retrieval System - 가중치 기반 검색 테스트",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 예제:
@@ -543,11 +546,14 @@ def main():
   # MSCOCO 전체 데이터셋 테스트
   python3 main.py --dataset mscoco --max_queries -1
   
-  # Flickr 전체 데이터셋 Adaptive 모드
+  # Flickr 전체 데이터셋 Weighted Adaptive 모드
   python3 main.py --use_adaptive --dataset flickr --max_queries -1
   
-  # Adaptive retrieval 사용 (10개)
+  # Weighted Adaptive retrieval 사용 (10개)
   python3 main.py --use_adaptive --dataset mscoco --max_queries 10
+  
+  # Boost factor 조정 (중요 토큰을 3배 강조)
+  python3 main.py --use_adaptive --boost_factor 3.0 --max_queries 10
   
   # 특정 쿼리 인덱스만 테스트
   python3 main.py --query_indices 0,10,100,1000
@@ -555,8 +561,8 @@ def main():
   # Top-10 결과, 상세 출력
   python3 main.py --use_adaptive --top_k 10 --verbose
   
-  # Adaptive + 임계값 조정
-  python3 main.py --use_adaptive --entropy_threshold 3.0 --concentration_threshold 0.3
+  # 중요 토큰 필터링 조정 (더 많은 토큰 선택)
+  python3 main.py --use_adaptive --min_token_weight 0.03 --top_k_tokens 5
         """,
     )
 
@@ -591,13 +597,12 @@ def main():
         action="store_true",
         help="Adaptive Retrieval 사용 (임계값 기반 global/focused 자동 선택). 없으면 일반 global search만 수행",
     )
-
     # GPU 효율성
     parser.add_argument(
         "--batch_size",
         type=int,
         default=128,
-        help="GPU 임베딩 생성 배치 크기 (default: 64, 메모리에 따라 32-128 권장)",
+        help="GPU 임베딩 생성 배치 크기 (default: 128, 메모리에 따라 32-128 권장)",
     )
     parser.add_argument(
         "--gpu_memory_fraction",
@@ -611,30 +616,24 @@ def main():
         help="FP16 (Mixed Precision) 사용 - 메모리 50%% 절감, 약간의 정확도 손실",
     )
 
-    # Adaptive Retrieval 파라미터 (--use_adaptive 사용 시에만 적용)
-    parser.add_argument(
-        "--entropy_threshold",
-        type=float,
-        default=2.0,
-        help="Entropy 임계값 (default: 2.0, 낮을수록 focused 어려움)",
-    )
-    parser.add_argument(
-        "--concentration_threshold",
-        type=float,
-        default=0.5,
-        help="Concentration 임계값 (default: 0.5, 높을수록 focused 어려움)",
-    )
-    parser.add_argument(
-        "--top_k_tokens",
-        type=int,
-        default=3,
-        help="쿼리 재구성 시 사용할 토큰 수 (default: 5)",
-    )
+    # RIND 기반 Adaptive Retrieval 파라미터
     parser.add_argument(
         "--min_token_weight",
         type=float,
         default=0.05,
-        help="최소 토큰 가중치 (default: 0.05)",
+        help="최소 RIND 점수 - 이 값 이상인 모든 토큰에 가중치 적용 (default: 0.05)",
+    )
+    parser.add_argument(
+        "--rind_threshold",
+        type=float,
+        default=0.015,
+        help="RIND 전략 결정 임계값 - max RIND 점수가 이 값 이상이면 weighted 전략 (default: 0.015)",
+    )
+    parser.add_argument(
+        "--boost_factor",
+        type=float,
+        default=2.0,
+        help="중요 토큰 가중치 배율 - 중요 토큰을 몇 배 강조할지 (default: 2.0, 1.0=균등)",
     )
 
     # 데이터 경로

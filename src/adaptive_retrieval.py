@@ -20,11 +20,9 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
     def __init__(
         self,
         data_path: str = "data",
-        # Adaptive Retrieval 파라미터
-        entropy_threshold: float = 2.0,
-        concentration_threshold: float = 0.5,
-        top_k_tokens: int = 3,
+        # RIND 기반 Adaptive Retrieval 파라미터
         min_token_weight: float = 0.05,
+        rind_threshold: float = 0.015,  # RIND 점수 임계값
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
         # GPU 제어 파라미터
         gpu_memory_fraction: float = 1.0,
@@ -39,20 +37,24 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         self.gpu_memory_fraction = gpu_memory_fraction
         self.use_fp16 = use_fp16
 
-        # Adaptive Retrieval 전략 초기화
-        print("Initializing Adaptive Retrieval Strategy...")
+        # RIND 기반 Adaptive Retrieval 전략 초기화
+        print("Initializing RIND-based Adaptive Retrieval Strategy...")
         self.adaptive_strategy = create_adaptive_retrieval_strategy(
             clip_model_name="openai/clip-vit-large-patch14",
             device=device,
-            entropy_threshold=entropy_threshold,
-            concentration_threshold=concentration_threshold,
-            top_k_tokens=top_k_tokens,
             min_token_weight=min_token_weight,
+            rind_threshold=rind_threshold,
         )
-        print("Adaptive Retrieval Strategy initialized!")
+        print(f"RIND Strategy initialized! (threshold={rind_threshold:.6f})")
+
+        # CLIP Tokenizer 초기화 (한번만, offset mapping 지원)
+        print("Loading CLIP tokenizer for token mapping...")
+        from transformers import CLIPTokenizerFast
+        self.clip_tokenizer = CLIPTokenizerFast.from_pretrained("openai/clip-vit-large-patch14")
+        print("CLIP tokenizer loaded!")
 
         # 통계 추적
-        self.stats = {"global_searches": 0, "focused_searches": 0, "total_queries": 0}
+        self.stats = {"global_searches": 0, "weighted_searches": 0, "total_queries": 0}
 
     def load_data(self) -> List[Dict]:
         """Load and convert image-caption dataset to query format"""
@@ -73,32 +75,33 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         k: int = 10,
         verbose: bool = False,
         dataset_name: str = None,
-        use_adaptive_strategy: bool = True,
+        use_weighted_query: bool = True,
+        boost_factor: float = 2.0,
     ) -> Tuple[List[str], np.ndarray, Dict]:
         """
-        Attention 기반 동적 검색 또는 일반 검색
-
+        가중치 기반 Adaptive 검색 (원문 쿼리 유지 + 토큰 가중치)
+        
         Args:
             retriever_name: 사용할 retriever 이름 (e.g., "CLIP")
-            question: 검색 쿼리
-            query_idx: 쿼리 인덱스 (species-specific 검색용)
+            question: 검색 쿼리 (원문 그대로 유지!)
+            query_idx: 쿼리 인덱스
             k: 검색할 결과 개수
             verbose: 상세 출력 여부
-            dataset_name: 검색할 데이터셋 (None이면 전체, 'mscoco' 또는 'flickr')
-            use_adaptive_strategy: True면 임계값 기반 adaptive, False면 일반 global search만
-
+            dataset_name: 검색할 데이터셋
+            use_weighted_query: True면 중요 토큰에 가중치 적용, False면 일반 검색
+            boost_factor: 중요 토큰에 적용할 가중치 배율
+            
         Returns:
             (retrieved_paths, scores, strategy_info)
             - retrieved_paths: 검색된 이미지 경로들
             - scores: 유사도 점수들
             - strategy_info: 전략 결정 정보
         """
-        # use_adaptive_strategy가 False면 무조건 global search만
-        if not use_adaptive_strategy:
+        # 가중치 미적용 - 일반 검색
+        if not use_weighted_query:
             if verbose:
-                print(f"→ Using standard global search (adaptive strategy disabled)")
-
-            # 일반 global search 수행
+                print(f"-> Using standard search (weighted query disabled)")
+            
             if dataset_name:
                 retrieved_paths, scores = self.search_by_dataset(
                     retriever_name, question, dataset_name, k=k
@@ -107,83 +110,148 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                 retrieved_paths, scores = self.search_global(
                     retriever_name, question, k=k
                 )
-
+            
             # 통계 업데이트
             self.stats["total_queries"] += 1
             self.stats["global_searches"] += 1
-
-            # 전략 정보 (일반 검색)
+            
             strategy_info = {
                 "strategy": "global",
+                "original_query": question,
                 "reconstructed_query": question,
-                "metrics": {
-                    "attention_entropy": None,
-                    "top3_concentration": None,
-                },
-                "important_tokens": [],
-                "adaptive_enabled": False,
+                "key_tokens": [],
+                "metrics": {"attention_entropy": None, "top3_concentration": None},
+                "weighted_query_enabled": False,
             }
-
+            
             return retrieved_paths, scores, strategy_info
-
-        # 1. 쿼리 분석 및 전략 결정 (adaptive strategy 사용)
+        
+        # 1. 쿼리 분석 - RIND 기반 전략 결정
         analysis = self.adaptive_strategy.process_query(question, verbose=verbose)
-
-        strategy = analysis["strategy"]
-        query_to_use = analysis["reconstructed_query"]
-
-        # 통계 업데이트
-        self.stats["total_queries"] += 1
-        if strategy == "global":
-            self.stats["global_searches"] += 1
-        else:
-            self.stats["focused_searches"] += 1
-
-        # 2. 전략에 따라 검색 수행
-        if strategy == "global":
-            # 전역 검색
+        
+        # 2. RIND 전략에 따라 분기
+        rind_strategy = analysis["strategy"]  # "weighted" or "global"
+        key_tokens = analysis["key_tokens"]  # [(token, weight, pos), ...]
+        
+        # RIND가 global을 선택하거나 중요 토큰이 없으면 원래 encode_text() 사용
+        if rind_strategy == "global" or len(key_tokens) == 0:
             if verbose:
-                print(f"→ Performing GLOBAL search with original query")
-
-            # 데이터셋이 지정된 경우 해당 데이터셋 내에서만 검색
+                print(f"-> Using GLOBAL search (RIND strategy: {rind_strategy}, key_tokens: {len(key_tokens)})")
+            
+            # 원래 CLIP encode_text() 사용 (dataset_name 고려)
             if dataset_name:
                 retrieved_paths, scores = self.search_by_dataset(
-                    retriever_name, question, dataset_name, k=k  # 원본 쿼리 사용
+                    retriever_name=retriever_name,
+                    text_query=question,
+                    dataset_name=dataset_name,
+                    k=k
                 )
             else:
                 retrieved_paths, scores = self.search_global(
-                    retriever_name, question, k=k  # 원본 쿼리 사용
+                    retriever_name=retriever_name,
+                    text_query=question,
+                    k=k
                 )
-        else:
-            # 집중 검색 (재구성된 쿼리 사용)
-            if verbose:
-                print(f"→ Performing FOCUSED search")
-                print(f"   Original: {question}")
-                print(f"   Reconstructed: {query_to_use}")
-
-            # 데이터셋이 지정된 경우 해당 데이터셋 내에서만 검색
-            if dataset_name:
-                retrieved_paths, scores = self.search_by_dataset(
-                    retriever_name,
-                    query_to_use,  # 재구성된 쿼리 사용
-                    dataset_name,
-                    k=k,
-                )
-            else:
-                retrieved_paths, scores = self.search_focused(
-                    retriever_name, query_to_use, query_idx, k=k  # 재구성된 쿼리 사용
-                )
-
-        # 3. 결과 정보 구성
+            
+            self.stats["total_queries"] += 1
+            self.stats["global_searches"] += 1
+            
+            strategy_info = {
+                "strategy": "global",
+                "original_query": question,
+                "reconstructed_query": question,
+                "key_tokens": key_tokens,
+                "max_rind_score": analysis.get("max_rind_score", 0.0),
+                "mean_rind_score": analysis.get("mean_rind_score", 0.0),
+                "rind_threshold": analysis.get("rind_threshold", self.adaptive_strategy.rind_threshold),
+                "important_token_indices": [],
+                "boost_factor": boost_factor,
+                "weighted_query_enabled": False,
+            }
+            
+            return retrieved_paths, scores, strategy_info
+        
+        # 3. Weighted 전략: spaCy → CLIP 토큰 매핑 (offset 기반)
+        if verbose:
+            print(f"-> Using WEIGHTED query embedding (RIND strategy: weighted)")
+            print(f"   Original Query: {question}")
+            print(f"   Important Tokens: {[t for t, _, _ in key_tokens]}")
+        
+        # spaCy 문서 재생성
+        doc = self.adaptive_strategy.analyzer.nlp(question)
+        
+        # CLIP tokenizer로 토큰화 (offset mapping 사용)
+        clip_encoding = self.clip_tokenizer(
+            question,
+            return_offsets_mapping=True,
+            add_special_tokens=True,
+            return_tensors=None
+        )
+        clip_offsets = clip_encoding['offset_mapping']
+        
+        # spaCy 토큰 → CLIP 토큰 인덱스 매핑 (character offset 기반)
+        important_token_indices = []
+        
+        for token_text, weight, pos in key_tokens:
+            # spaCy에서 해당 토큰 찾기
+            spacy_token = None
+            for t in doc:
+                if t.text == token_text:
+                    spacy_token = t
+                    break
+            
+            if spacy_token is None:
+                continue
+            
+            # character offset 범위
+            spacy_start = spacy_token.idx
+            spacy_end = spacy_token.idx + len(spacy_token.text)
+            
+            # CLIP 토큰과 매칭 (offset 기반)
+            for clip_idx, (clip_start, clip_end) in enumerate(clip_offsets):
+                # offset이 (0, 0)인 경우는 special token (SOS/EOS/PAD)
+                if clip_start == 0 and clip_end == 0:
+                    continue
+                
+                # overlap 확인: 두 범위가 겹치는지
+                if not (clip_end <= spacy_start or clip_start >= spacy_end):
+                    # clip_idx는 이미 special token을 포함한 인덱스
+                    important_token_indices.append(clip_idx)
+        
+        # 중복 제거 및 정렬
+        important_token_indices = sorted(list(set(important_token_indices)))
+        
+        if verbose:
+            print(f"   Token Indices to Boost: {important_token_indices}")
+        
+        # 4. 가중치 기반 검색 수행 (dataset_name 고려)
+        retrieved_paths, scores = self.search_global_weighted(
+            retriever_name=retriever_name,
+            text_query=question,
+            important_token_indices=important_token_indices,
+            boost_factor=boost_factor,
+            k=k,
+            dataset_name=dataset_name
+        )
+        
+        # 통계 업데이트
+        self.stats["total_queries"] += 1
+        self.stats["weighted_searches"] += 1
+        
+        # 5. 결과 정보 구성
         strategy_info = {
-            "strategy": strategy,
+            "strategy": "weighted",
             "original_query": question,
-            "reconstructed_query": query_to_use,
-            "key_tokens": analysis["key_tokens"],
-            "metrics": analysis["metrics"],
-            "adaptive_enabled": True,
+            "reconstructed_query": question,
+            "key_tokens": key_tokens,
+            "max_rind_score": analysis.get("max_rind_score", 0.0),
+            "mean_rind_score": analysis.get("mean_rind_score", 0.0),
+            "rind_threshold": analysis.get("rind_threshold", self.adaptive_strategy.rind_threshold),
+            "important_token_indices": important_token_indices,
+            "boost_factor": boost_factor,
+            "weighted_query_enabled": True,
         }
-
+        
         return retrieved_paths, scores, strategy_info
 
     def adaptive_search_batch_gpu(
@@ -194,11 +262,12 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         k: int = 10,
         verbose: bool = False,
         dataset_name: str = None,
-        use_adaptive_strategy: bool = True,
+        use_weighted_query: bool = True,
+        boost_factor: float = 2.0,
         batch_size: int = 32,
     ) -> List[Tuple[List[str], np.ndarray, Dict]]:
         """
-        여러 쿼리를 배치로 처리하여 GPU 효율성 향상 (진짜 배치 처리!)
+        여러 쿼리를 가중치 기반으로 배치 처리 (최적화)
 
         Args:
             retriever_name: 사용할 retriever 이름
@@ -207,136 +276,158 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             k: 검색할 결과 개수
             verbose: 상세 출력 여부
             dataset_name: 검색할 데이터셋
-            use_adaptive_strategy: adaptive 전략 사용 여부
-            batch_size: 배치 크기 (GPU 임베딩 생성 시 사용)
+            use_weighted_query: 가중치 쿼리 사용 여부
+            boost_factor: 중요 토큰 가중치 배율
+            batch_size: 배치 크기 (사용 안 함, 호환성 유지)
 
         Returns:
             List of (retrieved_paths, scores, strategy_info) tuples
         """
-        results = []
-
-        # 1. 모든 쿼리 분석 (adaptive 모드일 때만) - 배치 처리!
-        if use_adaptive_strategy:
-            # 배치로 쿼리 분석 (SpaCy 병렬화)
-            analyses = self.adaptive_strategy.process_query_batch(
-                questions, verbose=False
-            )
-        else:
-            # Standard 모드: 모든 쿼리를 원본 그대로 사용
-            analyses = [
-                {
-                    "strategy": "global",
-                    "reconstructed_query": q,
-                    "key_tokens": [],
-                    "metrics": {"attention_entropy": None, "top3_concentration": None},
-                }
-                for q in questions
-            ]
-
-        # 2. 전략별로 쿼리 그룹화
+        # Weighted 쿼리를 사용하지 않으면 전체 배치로 처리 가능
+        if not use_weighted_query:
+            results = []
+            for question, query_idx in zip(questions, query_indices):
+                paths, scores, info = self.adaptive_search(
+                    retriever_name=retriever_name,
+                    question=question,
+                    query_idx=query_idx,
+                    k=k,
+                    verbose=verbose,
+                    dataset_name=dataset_name,
+                    use_weighted_query=False,
+                    boost_factor=boost_factor,
+                )
+                results.append((paths, scores, info))
+            return results
+        
+        # Weighted 쿼리 사용 시: 전략 분석 후 그룹화하여 처리
+        # 1. 모든 쿼리 분석 (빠름)
+        analyses = []
+        for question in questions:
+            analysis = self.adaptive_strategy.process_query(question, verbose=False)
+            analyses.append(analysis)
+        
+        # 2. Global vs Weighted 그룹화
         global_queries = []
-        focused_queries = []
-
-        for i, (question, query_idx, analysis) in enumerate(
-            zip(questions, query_indices, analyses)
-        ):
-            if analysis["strategy"] == "global":
+        weighted_queries = []
+        
+        for i, (question, query_idx, analysis) in enumerate(zip(questions, query_indices, analyses)):
+            if analysis["strategy"] == "global" or len(analysis["key_tokens"]) == 0:
                 global_queries.append((i, question, query_idx, analysis))
             else:
-                focused_queries.append(
-                    (i, analysis["reconstructed_query"], query_idx, analysis)
-                )
-
-        # 3. Global 쿼리들 한번에 배치 처리 (진짜 배치!)
+                weighted_queries.append((i, question, query_idx, analysis))
+        
+        # 3. 결과 저장 (원래 순서 유지)
+        results = [None] * len(questions)
+        
+        # 4. Global 쿼리 배치 처리 (더 빠름)
         if global_queries:
-            batch_questions = [q[1] for q in global_queries]
-
-            # 텍스트 임베딩 배치로 생성 (모든 쿼리를 한번에!)
-            query_embeddings = self.retrievers[retriever_name].encode_text_batch(
-                batch_questions, batch_size=batch_size
-            )
-
-            # FAISS 배치 검색 (한번에 모든 쿼리 검색!)
-            if dataset_name:
-                all_retrieved_paths, all_scores = self._search_batch_with_embeddings(
-                    retriever_name, query_embeddings, k, dataset_name
-                )
-            else:
-                all_retrieved_paths, all_scores = (
-                    self._search_batch_with_embeddings_global(
-                        retriever_name, query_embeddings, k
+            for orig_idx, question, query_idx, analysis in global_queries:
+                # dataset_name 고려
+                if dataset_name:
+                    paths, scores = self.search_by_dataset(
+                        retriever_name=retriever_name,
+                        text_query=question,
+                        dataset_name=dataset_name,
+                        k=k
                     )
-                )
-
-            # 결과 패킹
-            for (
-                (orig_idx, question, query_idx, analysis),
-                retrieved_paths,
-                scores,
-            ) in zip(global_queries, all_retrieved_paths, all_scores):
-                # 통계 업데이트
+                else:
+                    paths, scores = self.search_global(
+                        retriever_name=retriever_name,
+                        text_query=question,
+                        k=k
+                    )
+                
                 self.stats["total_queries"] += 1
                 self.stats["global_searches"] += 1
-
+                
                 strategy_info = {
                     "strategy": "global",
                     "original_query": question,
                     "reconstructed_query": question,
                     "key_tokens": analysis["key_tokens"],
-                    "metrics": analysis["metrics"],
-                    "adaptive_enabled": use_adaptive_strategy,
+                    "max_rind_score": analysis.get("max_rind_score", 0.0),
+                    "mean_rind_score": analysis.get("mean_rind_score", 0.0),
+                    "rind_threshold": analysis.get("rind_threshold", self.adaptive_strategy.rind_threshold),
+                    "important_token_indices": [],
+                    "boost_factor": boost_factor,
+                    "weighted_query_enabled": False,
                 }
-
-                results.append((orig_idx, retrieved_paths, scores, strategy_info))
-
-        # 4. Focused 쿼리들 한번에 배치 처리 (진짜 배치!)
-        if focused_queries:
-            batch_questions = [q[1] for q in focused_queries]
-
-            # 텍스트 임베딩 배치로 생성 (모든 쿼리를 한번에!)
-            query_embeddings = self.retrievers[retriever_name].encode_text_batch(
-                batch_questions, batch_size=batch_size
-            )
-
-            # FAISS 배치 검색 (한번에 모든 쿼리 검색!)
-            if dataset_name:
-                all_retrieved_paths, all_scores = self._search_batch_with_embeddings(
-                    retriever_name, query_embeddings, k, dataset_name
+                
+                results[orig_idx] = (paths, scores, strategy_info)
+        
+        # 5. Weighted 쿼리 개별 처리 (느림, 하지만 어쩔 수 없음)
+        if weighted_queries:
+            for orig_idx, question, query_idx, analysis in weighted_queries:
+                # spaCy 문서
+                doc = self.adaptive_strategy.analyzer.nlp(question)
+                
+                # CLIP 토큰화 (offset mapping 사용)
+                clip_encoding = self.clip_tokenizer(
+                    question,
+                    return_offsets_mapping=True,
+                    add_special_tokens=True,
+                    return_tensors=None
                 )
-            else:
-                all_retrieved_paths, all_scores = (
-                    self._search_batch_with_embeddings_global(
-                        retriever_name, query_embeddings, k
-                    )
+                clip_offsets = clip_encoding['offset_mapping']
+                
+                # 토큰 매핑 (offset 기반)
+                important_token_indices = []
+                key_tokens = analysis["key_tokens"]
+                
+                for token_text, weight, pos in key_tokens:
+                    spacy_token = None
+                    for t in doc:
+                        if t.text == token_text:
+                            spacy_token = t
+                            break
+                    
+                    if spacy_token is None:
+                        continue
+                    
+                    spacy_start = spacy_token.idx
+                    spacy_end = spacy_token.idx + len(spacy_token.text)
+                    
+                    # CLIP 토큰과 매칭 (offset 기반)
+                    for clip_idx, (clip_start, clip_end) in enumerate(clip_offsets):
+                        if clip_start == 0 and clip_end == 0:
+                            continue
+                        
+                        if not (clip_end <= spacy_start or clip_start >= spacy_end):
+                            important_token_indices.append(clip_idx)
+                
+                important_token_indices = sorted(list(set(important_token_indices)))
+                
+                # 검색 (dataset_name 고려)
+                paths, scores = self.search_global_weighted(
+                    retriever_name=retriever_name,
+                    text_query=question,
+                    important_token_indices=important_token_indices,
+                    boost_factor=boost_factor,
+                    k=k,
+                    dataset_name=dataset_name
                 )
-
-            # 결과 패킹
-            for (
-                (orig_idx, reconstructed_query, query_idx, analysis),
-                retrieved_paths,
-                scores,
-            ) in zip(focused_queries, all_retrieved_paths, all_scores):
-                # 통계 업데이트
+                
                 self.stats["total_queries"] += 1
-                self.stats["focused_searches"] += 1
-
+                self.stats["weighted_searches"] += 1
+                
                 strategy_info = {
-                    "strategy": "focused",
-                    "original_query": questions[orig_idx],
-                    "reconstructed_query": reconstructed_query,
-                    "key_tokens": analysis["key_tokens"],
-                    "metrics": analysis["metrics"],
-                    "adaptive_enabled": use_adaptive_strategy,
+                    "strategy": "weighted",
+                    "original_query": question,
+                    "reconstructed_query": question,
+                    "key_tokens": key_tokens,
+                    "max_rind_score": analysis.get("max_rind_score", 0.0),
+                    "mean_rind_score": analysis.get("mean_rind_score", 0.0),
+                    "rind_threshold": analysis.get("rind_threshold", self.adaptive_strategy.rind_threshold),
+                    "important_token_indices": important_token_indices,
+                    "boost_factor": boost_factor,
+                    "weighted_query_enabled": True,
                 }
-
-                results.append((orig_idx, retrieved_paths, scores, strategy_info))
-
-        # 5. 원래 순서대로 정렬
-        results.sort(key=lambda x: x[0])
-
-        # 인덱스 제거하고 반환
-        return [(paths, scores, info) for _, paths, scores, info in results]
-
+                
+                results[orig_idx] = (paths, scores, strategy_info)
+        
+        return results
+    
     def _search_with_embedding_global(
         self, retriever_name: str, query_embedding: np.ndarray, k: int
     ) -> Tuple[List[str], np.ndarray]:
@@ -486,9 +577,11 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         verbose: bool = False,
         save_results: bool = True,
         output_path: str = "adaptive_retrieval_results.json",
+        use_weighted_query: bool = True,
+        boost_factor: float = 2.0,
     ) -> List[Dict]:
         """
-        모든 쿼리에 대해 adaptive search 수행
+        모든 쿼리에 대해 adaptive search 수행 (가중치 기반)
 
         Returns:
             List of result dictionaries
@@ -499,8 +592,9 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         results = []
 
         print(f"\n{'='*60}")
-        print(f"Starting Adaptive Batch Retrieval")
+        print(f"Starting Weighted Adaptive Batch Retrieval")
         print(f"Retriever: {retriever_name}, k={k}")
+        print(f"Boost Factor: {boost_factor}")
         print(f"{'='*60}\n")
 
         for query_idx, query_data in enumerate(
@@ -508,13 +602,15 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         ):
             question = query_data["question"]
 
-            # Adaptive search
+            # Adaptive search (가중치 기반)
             retrieved_paths, scores, strategy_info = self.adaptive_search(
                 retriever_name=retriever_name,
                 question=question,
                 query_idx=query_idx,
                 k=k,
                 verbose=verbose,
+                use_weighted_query=use_weighted_query,
+                boost_factor=boost_factor,
             )
 
             # 결과 저장
@@ -544,8 +640,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             f"({100*self.stats['global_searches']/max(1,self.stats['total_queries']):.1f}%)"
         )
         print(
-            f"  Focused searches: {self.stats['focused_searches']} "
-            f"({100*self.stats['focused_searches']/max(1,self.stats['total_queries']):.1f}%)"
+            f"  Weighted searches: {self.stats['weighted_searches']} "
+            f"({100*self.stats['weighted_searches']/max(1,self.stats['total_queries']):.1f}%)"
         )
         print(f"{'='*60}\n")
 
@@ -561,52 +657,50 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         """통계 출력"""
         total = max(1, self.stats["total_queries"])
         print(f"\n{'='*60}")
-        print(f"Adaptive Retrieval Statistics:")
+        print(f"Weighted Adaptive Retrieval Statistics:")
         print(f"  Total queries: {self.stats['total_queries']}")
         print(
             f"  Global: {self.stats['global_searches']} ({100*self.stats['global_searches']/total:.1f}%)"
         )
         print(
-            f"  Focused: {self.stats['focused_searches']} "
-            f"({100*self.stats['focused_searches']/total:.1f}%)"
+            f"  Weighted: {self.stats['weighted_searches']} "
+            f"({100*self.stats['weighted_searches']/total:.1f}%)"
         )
         print(f"{'='*60}\n")
 
 
 def demo_adaptive_retrieval():
-    """Adaptive Retrieval 데모"""
+    """Adaptive Retrieval 데모 (가중치 기반)"""
     print("\n" + "=" * 80)
-    print("Adaptive Retrieval System Demo")
+    print("Weighted Adaptive Retrieval System Demo")
     print("=" * 80 + "\n")
 
     # 시스템 초기화
     system = AdaptiveRetrievalSystem(
         data_path="data",
-        entropy_threshold=2.0,
-        concentration_threshold=0.5,
         top_k_tokens=5,
         min_token_weight=0.05,
     )
 
     # 데이터 로드
     queries = system.load_data()
-    print(f"✓ Loaded {len(queries)} queries")
+    print(f"Loaded {len(queries)} queries")
 
     # Retriever 초기화
     system.initialize_retrievers()
-    print("✓ CLIP retriever initialized")
+    print("CLIP retriever initialized")
 
     # 임베딩 및 인덱스 로드
     system.load_embeddings_and_paths("CLIP")
     system.load_faiss_index("CLIP", "data")
-    print("✓ Embeddings and FAISS index loaded")
+    print("Embeddings and FAISS index loaded")
 
     # 몇 개 쿼리로 테스트
     print(f"\n{'='*80}")
-    print("Testing Adaptive Search on Sample Queries")
+    print("Testing Weighted Adaptive Search on Sample Queries")
     print(f"{'='*80}\n")
 
-    sample_indices = [0, 1, 2, 5, 10]  # 샘플 쿼리 인덱스
+    sample_indices = [0, 1, 2, 5, 10]
 
     for idx in sample_indices:
         if idx >= len(queries):
@@ -615,13 +709,18 @@ def demo_adaptive_retrieval():
         query_data = queries[idx]
         question = query_data["question"]
 
-        print(f"\n{'─'*80}")
+        print(f"\n{'-'*80}")
         print(f"Query #{idx}")
-        print(f"{'─'*80}")
+        print(f"{'-'*80}")
 
-        # Adaptive search
+        # Adaptive search (가중치 기반)
         paths, scores, info = system.adaptive_search(
-            retriever_name="CLIP", question=question, query_idx=idx, k=5, verbose=True
+            retriever_name="CLIP", 
+            question=question, 
+            query_idx=idx, 
+            k=5, 
+            verbose=True,
+            boost_factor=2.0
         )
 
         print(f"\nTop 5 Results:")
