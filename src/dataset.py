@@ -6,6 +6,8 @@ import shutil
 import argparse
 import pandas as pd
 import kagglehub
+from kagglehub import KaggleDatasetAdapter
+from datasets import load_dataset
 
 
 class DatasetDownloader:
@@ -30,91 +32,126 @@ class DatasetDownloader:
 
 
 class MSCOCOLoader:
-    """Loading MSCOCO Dataset (Image&Caption)"""
+    """Loading MSCOCO Dataset using Karpathy splits (Image&Caption)"""
 
-    def __init__(self, data_dir="data/mscoco2014", coco_files=None):
+    def __init__(self, data_dir="data/mscoco2014"):
         self.data_dir = data_dir
-        if coco_files is None:
-            coco_files = ["train2014", "val2014", "test2014"]
-        self.coco_files = coco_files
 
     def load(self):
+        print("Loading Karpathy splits from Kaggle...")
+        
+        # Load karpathy-splits dataset_coco.json
+        df = kagglehub.load_dataset(
+            KaggleDatasetAdapter.PANDAS,
+            "shtvkumar/karpathy-splits",
+            "dataset_coco.json",
+        )
+        
+        print(f"Loaded {len(df)} records from Karpathy splits")
+        print(f"Columns: {df.columns.tolist()}")
+        
         image_entries = []
-        json_files = []
         img_id = 0
-
-        for f in os.listdir(os.path.join(self.data_dir, "annotations")):
-            for version in self.coco_files:
-                if f.startswith(f"captions_{version}") and f.endswith(".json"):
-                    json_files.append(f)
-
-        for file in json_files:
-            file_path = os.path.join(self.data_dir, "annotations", file)
-            folder_name = os.path.splitext(file)[0].split("_")[1]
-
-            with open(file_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-
-            ann_dict = {}
-            for ann in data.get("annotations", []):
-                ann_dict.setdefault(ann["image_id"], []).append(ann["caption"])
-
-            for img_info in data.get("images", []):
-                _id = img_info["id"]
-                img_path = os.path.join(
-                    self.data_dir, folder_name, img_info["file_name"]
-                )
-
-                captions = ann_dict.get(_id, [])
-                if not captions:
-                    continue
-
-                image_entries.append(
-                    {
+        
+        # Karpathy splits format: each row is one image with 'images' dict
+        for idx, row in df.iterrows():
+            if 'images' in df.columns:
+                # Get image info from current row
+                img_info = row['images']
+                
+                # Get image metadata
+                cocoid = img_info.get('cocoid') or img_info.get('imgid') or img_info.get('id')
+                split = img_info.get('split', 'train')
+                filename = img_info.get('filename', '')
+                filepath = img_info.get('filepath', '')
+                
+                # Determine folder (train2014 or val2014)
+                if 'train' in filepath.lower():
+                    folder = 'train2014'
+                elif 'val' in filepath.lower():
+                    folder = 'val2014'
+                else:
+                    folder = 'train2014'  # default
+                
+                img_path = os.path.join(self.data_dir, folder, filename)
+                
+                # Extract captions
+                captions = [sent['raw'] for sent in img_info.get('sentences', [])]
+                
+                if captions:
+                    image_entries.append({
                         "img_id": img_id,
                         "img_path": img_path,
                         "captions": captions,
-                        "dataset": "mscoco2014",
-                    }
-                )
-                img_id += 1
-
+                        "dataset": "mscoco2014_karpathy",
+                        "split": split,
+                        "original_id": cocoid
+                    })
+                    img_id += 1
+        
+        # Print split statistics
+        splits = {}
+        for entry in image_entries:
+            s = entry.get('split', 'unknown')
+            splits[s] = splits.get(s, 0) + 1
+        
         print(f"Loaded {len(image_entries)} MSCOCO images")
+        print("Split distribution:")
+        for s, count in sorted(splits.items()):
+            print(f"  {s}: {count}")
+        
         return image_entries
 
 
 class FlickrLoader:
-    """Loading Flickr30K Dataset (Image&Caption)"""
+    """Loading Flickr Dataset using HuggingFace datasets"""
 
     def __init__(self, data_dir="data/flickr30k", start_idx=0):
         self.data_dir = data_dir
         self.start_idx = start_idx
 
     def load(self):
-        csv_path = os.path.join(self.data_dir, "captions.txt")
-        df = pd.read_csv(
-            csv_path,
-            delimiter=",",
-            header=0,
-            names=None,
-        )
-        # Rename columns for consistency
-        df.columns = ["image_name", "caption"]
-        grouped = df.groupby("image_name")["caption"].apply(list).reset_index()
-
+        print("Loading Flickr dataset from HuggingFace...")
+        
+        # Load Flickr 1k test split from HuggingFace
+        ds = load_dataset("nlphuji/flickr_1k_test_image_text_retrieval")
+        
+        print(f"Loaded dataset with splits: {list(ds.keys())}")
+        
+        # Use test split
+        test_split = ds['test']
+        
+        print(f"Test split size: {len(test_split)}")
+        
         image_entries = []
-        for idx, row in grouped.iterrows():
-            img_path = os.path.join(
-                self.data_dir, "Images", row["image_name"]
-            )
-            image_entries.append(
-                {
+        
+        for idx, example in enumerate(test_split):
+            # Extract image and captions
+            image = example.get('image')  # PIL Image
+            captions = example.get('caption', [])
+            
+            # If captions is a single string, convert to list
+            if isinstance(captions, str):
+                captions = [captions]
+            
+            # Save image to disk if not already saved
+            img_filename = f"flickr_{idx:05d}.jpg"
+            img_path = os.path.join(self.data_dir, img_filename)
+            
+            # Create directory if needed
+            os.makedirs(self.data_dir, exist_ok=True)
+            
+            # Save image
+            if image is not None and not os.path.exists(img_path):
+                image.save(img_path)
+            
+            if captions:
+                image_entries.append({
                     "img_id": idx + self.start_idx,
                     "img_path": img_path,
-                    "captions": row["caption"],
-                    "dataset": "flickr30k",
-                }
-            )
+                    "captions": captions,
+                    "dataset": "flickr_1k_test",
+                })
 
         print(f"Loaded {len(image_entries)} Flickr images")
         return image_entries
@@ -149,17 +186,10 @@ class DatasetBuilder:
 def get_args():
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--task", type=str, default="download", choices=["download", "merge"]
+        "--task", type=str, default="merge", choices=["download", "merge"]
     )
     parser.add_argument("--mscoco_path", type=str, default="data/mscoco2014")
-    parser.add_argument(
-        "--coco_files",
-        type=str,
-        nargs="+",
-        default=["train2014", "val2014", "test2014"],
-        choices=["train2014", "val2014", "test2014", "train2017", "val2017"],
-    )
-    parser.add_argument("--flickr_path", type=str, default="data/flickr30k")
+    parser.add_argument("--flickr_path", type=str, default="data/flickr_1k")
     parser.add_argument("--output_path", type=str, default="data/anno.json")
 
     parser.add_argument(
@@ -179,9 +209,7 @@ if __name__ == "__main__":
         downloader.download()
 
     else:
-        mscoco_loader = MSCOCOLoader(
-            data_dir=args.mscoco_path, coco_files=args.coco_files
-        )
+        mscoco_loader = MSCOCOLoader(data_dir=args.mscoco_path)
         flickr_loader = FlickrLoader(data_dir=args.flickr_path)
 
         builder = DatasetBuilder(

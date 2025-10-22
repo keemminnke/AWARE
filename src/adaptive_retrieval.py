@@ -58,13 +58,22 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
 
     def load_data(self) -> List[Dict]:
         """Load and convert image-caption dataset to query format"""
-        queries = super().load_data()
+        image_entries = super().load_data()
 
-        # Convert captions to questions for adaptive retrieval
-        for query in queries:
-            if "question" not in query and "captions" in query:
-                # Use the first caption as the question
-                query["question"] = query["captions"][0] if query["captions"] else ""
+        # Convert each caption to a separate query
+        queries = []
+        for entry in image_entries:
+            if "captions" in entry and entry["captions"]:
+                # Create a separate query for each caption
+                for caption in entry["captions"]:
+                    query = entry.copy()
+                    query["question"] = caption
+                    queries.append(query)
+            elif "question" not in entry:
+                # If no captions, skip or use empty
+                entry["question"] = ""
+                queries.append(entry)
+        
         return queries
 
     def adaptive_search(
@@ -77,6 +86,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         dataset_name: str = None,
         use_weighted_query: bool = True,
         boost_factor: float = 2.0,
+        blend_alpha: float = 0.3,
+        split_image_paths: set = None,
     ) -> Tuple[List[str], np.ndarray, Dict]:
         """
         가중치 기반 Adaptive 검색 (원문 쿼리 유지 + 토큰 가중치)
@@ -102,13 +113,21 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             if verbose:
                 print(f"-> Using standard search (weighted query disabled)")
             
+            # 사전 후보 제한: dataset/split 기준으로 인덱스를 제한하여 검색
             if dataset_name:
                 retrieved_paths, scores = self.search_by_dataset(
-                    retriever_name, question, dataset_name, k=k
+                    retriever_name,
+                    question,
+                    dataset_name,
+                    k=k,
+                    split_image_paths=split_image_paths,
                 )
             else:
                 retrieved_paths, scores = self.search_global(
-                    retriever_name, question, k=k
+                    retriever_name,
+                    question,
+                    k=k,
+                    split_image_paths=split_image_paths,
                 )
             
             # 통계 업데이트
@@ -138,19 +157,21 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             if verbose:
                 print(f"-> Using GLOBAL search (RIND strategy: {rind_strategy}, key_tokens: {len(key_tokens)})")
             
-            # 원래 CLIP encode_text() 사용 (dataset_name 고려)
+            # 사전 후보 제한: dataset/split 기준으로 인덱스를 제한하여 검색
             if dataset_name:
                 retrieved_paths, scores = self.search_by_dataset(
                     retriever_name=retriever_name,
                     text_query=question,
                     dataset_name=dataset_name,
-                    k=k
+                    k=k,
+                    split_image_paths=split_image_paths,
                 )
             else:
                 retrieved_paths, scores = self.search_global(
                     retriever_name=retriever_name,
                     text_query=question,
-                    k=k
+                    k=k,
+                    split_image_paths=split_image_paths,
                 )
             
             self.stats["total_queries"] += 1
@@ -230,15 +251,28 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             text_query=question,
             important_token_indices=important_token_indices,
             boost_factor=boost_factor,
+            blend_alpha=blend_alpha,
             k=k,
-            dataset_name=dataset_name
+            dataset_name=dataset_name,
+            split_image_paths=split_image_paths,
         )
         
         # 통계 업데이트
         self.stats["total_queries"] += 1
         self.stats["weighted_searches"] += 1
         
-        # 5. 결과 정보 구성
+        # 5. Split 필터링 (지정된 경우)
+        if split_image_paths is not None:
+            filtered_paths = []
+            filtered_scores = []
+            for path, score in zip(retrieved_paths, scores):
+                if path in split_image_paths:
+                    filtered_paths.append(path)
+                    filtered_scores.append(score)
+            retrieved_paths = filtered_paths
+            scores = np.array(filtered_scores) if filtered_scores else np.array([])
+        
+        # 6. 결과 정보 구성
         strategy_info = {
             "strategy": "weighted",
             "original_query": question,
@@ -264,7 +298,9 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         dataset_name: str = None,
         use_weighted_query: bool = True,
         boost_factor: float = 2.0,
+        blend_alpha: float = 0.3,
         batch_size: int = 32,
+        split_image_paths: set = None,
     ) -> List[Tuple[List[str], np.ndarray, Dict]]:
         """
         여러 쿼리를 가중치 기반으로 배치 처리 (최적화)
@@ -296,6 +332,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                     dataset_name=dataset_name,
                     use_weighted_query=False,
                     boost_factor=boost_factor,
+                    blend_alpha=blend_alpha,
+                    split_image_paths=split_image_paths,
                 )
                 results.append((paths, scores, info))
             return results
@@ -323,19 +361,21 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         # 4. Global 쿼리 배치 처리 (더 빠름)
         if global_queries:
             for orig_idx, question, query_idx, analysis in global_queries:
-                # dataset_name 고려
+                # dataset/split 기준으로 사전 후보 제한
                 if dataset_name:
                     paths, scores = self.search_by_dataset(
                         retriever_name=retriever_name,
                         text_query=question,
                         dataset_name=dataset_name,
-                        k=k
+                        k=k,
+                        split_image_paths=split_image_paths,
                     )
                 else:
                     paths, scores = self.search_global(
                         retriever_name=retriever_name,
                         text_query=question,
-                        k=k
+                        k=k,
+                        split_image_paths=split_image_paths,
                     )
                 
                 self.stats["total_queries"] += 1
@@ -353,6 +393,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                     "boost_factor": boost_factor,
                     "weighted_query_enabled": False,
                 }
+                
+                # (사후 Split 필터링은 불필요; 사전 후보 제한으로 해결)
                 
                 results[orig_idx] = (paths, scores, strategy_info)
         
@@ -398,14 +440,16 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                 
                 important_token_indices = sorted(list(set(important_token_indices)))
                 
-                # 검색 (dataset_name 고려)
+                # 검색 (dataset_name/split 고려)
                 paths, scores = self.search_global_weighted(
                     retriever_name=retriever_name,
                     text_query=question,
                     important_token_indices=important_token_indices,
                     boost_factor=boost_factor,
+                    blend_alpha=blend_alpha,
                     k=k,
-                    dataset_name=dataset_name
+                    dataset_name=dataset_name,
+                    split_image_paths=split_image_paths,
                 )
                 
                 self.stats["total_queries"] += 1
@@ -423,6 +467,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                     "boost_factor": boost_factor,
                     "weighted_query_enabled": True,
                 }
+                
+                # (사후 Split 필터링은 불필요; 사전 후보 제한으로 해결)
                 
                 results[orig_idx] = (paths, scores, strategy_info)
         

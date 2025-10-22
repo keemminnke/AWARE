@@ -14,7 +14,7 @@ warnings.filterwarnings("ignore")
 from PIL import Image
 from tqdm import tqdm
 from collections import defaultdict
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Tuple, Optional, Set
 from transformers import CLIPModel, CLIPProcessor, CLIPTokenizerFast
 
 
@@ -222,12 +222,8 @@ class CLIPRetriever(BaseRetriever):
             
         weighted_emb = F.normalize(weighted_emb, dim=0)
 
-        if important_token_indices:
-            adaptive_alpha = min(0.5, max(0.1, 0.25 * (boost_factor - 1.0)))
-        else:
-            adaptive_alpha = min(0.5, max(0.0, blend_alpha))
-
-        combined = (1.0 - adaptive_alpha) * base_emb + adaptive_alpha * weighted_emb
+        # blend_alpha를 직접 사용 (0=base only, 1=weighted only)
+        combined = (1.0 - blend_alpha) * base_emb + blend_alpha * weighted_emb
         combined = F.normalize(combined, dim=0)
 
         return combined.unsqueeze(0).detach().cpu().numpy().astype(np.float32)
@@ -522,7 +518,11 @@ class RetrievalSystem:
         )
 
     def search_global(
-        self, retriever_name: str, text_query: str, k: int = 5
+        self,
+        retriever_name: str,
+        text_query: str,
+        k: int = 5,
+        split_image_paths: Optional[Set[str]] = None,
     ) -> Tuple[List[str], np.ndarray]:
         """
         Search for top-k images from the global FAISS index given a text query.
@@ -538,23 +538,40 @@ class RetrievalSystem:
         query_emb = self.retrievers[retriever_name].encode_text(text_query) 
         faiss.normalize_L2(query_emb)
 
-        index = self.faiss_indices[retriever_name]
-        scores, indices = index.search(query_emb, k)
-
         all_paths = self.image_paths[retriever_name]["global"]
-        retrieved_paths = [all_paths[idx] for idx in indices[0]]
 
-        return retrieved_paths, scores[0]
+        # If split filter is provided, restrict candidates before search
+        if split_image_paths is not None:
+            candidate_idx = [i for i, p in enumerate(all_paths) if p in split_image_paths]
+            if not candidate_idx:
+                return [], np.array([])
+
+            candidate_embs = self.image_embeddings[retriever_name]["global"][candidate_idx]
+            dimension = candidate_embs.shape[1]
+            tmp_index = faiss.IndexFlatIP(dimension)
+            faiss.normalize_L2(candidate_embs)
+            tmp_index.add(candidate_embs)
+
+            scores, indices = tmp_index.search(query_emb, k)
+            retrieved_paths = [all_paths[candidate_idx[i]] for i in indices[0]]
+            return retrieved_paths, scores[0]
+        else:
+            index = self.faiss_indices[retriever_name]
+            scores, indices = index.search(query_emb, k)
+            retrieved_paths = [all_paths[idx] for idx in indices[0]]
+            return retrieved_paths, scores[0]
     
     def search_global_weighted(
-        self, 
-        retriever_name: str, 
-        text_query: str, 
+        self,
+        retriever_name: str,
+        text_query: str,
         token_weights: Optional[np.ndarray] = None,
         important_token_indices: Optional[List[int]] = None,
         boost_factor: float = 2.0,
+        blend_alpha: float = 0.3,
         k: int = 5,
-        dataset_name: Optional[str] = None
+        dataset_name: Optional[str] = None,
+        split_image_paths: Optional[Set[str]] = None,
     ) -> Tuple[List[str], np.ndarray]:
         """
         가중치가 적용된 쿼리로 전역/데이터셋별 검색
@@ -584,41 +601,51 @@ class RetrievalSystem:
             text_query, 
             token_weights=token_weights,
             important_token_indices=important_token_indices,
-            boost_factor=boost_factor
+            boost_factor=boost_factor,
+            blend_alpha=blend_alpha
         )
         faiss.normalize_L2(query_emb)
 
         all_paths = self.image_paths[retriever_name]["global"]
-        
-        # Dataset 필터링이 필요한 경우
-        if dataset_name:
-            candidate_idx = [i for i, path in enumerate(all_paths) if dataset_name in path]
+
+        # Build candidate list by dataset and/or split filter
+        if dataset_name or split_image_paths is not None:
+            candidate_idx = []
+            for i, path in enumerate(all_paths):
+                if dataset_name and dataset_name not in path:
+                    continue
+                if split_image_paths is not None and path not in split_image_paths:
+                    continue
+                candidate_idx.append(i)
+
             if not candidate_idx:
                 return [], np.array([])
-            
+
             candidate_embs = self.image_embeddings[retriever_name]["global"][candidate_idx]
-            
             dimension = candidate_embs.shape[1]
             index = faiss.IndexFlatIP(dimension)
             faiss.normalize_L2(candidate_embs)
             index.add(candidate_embs)
-            
+
             scores, indices = index.search(query_emb, k)
             retrieved_paths = [all_paths[candidate_idx[i]] for i in indices[0]]
-            
             return retrieved_paths, scores[0]
         else:
-            # 전역 검색
+            # Global search
             index = self.faiss_indices[retriever_name]
             scores, indices = index.search(query_emb, k)
             retrieved_paths = [all_paths[idx] for idx in indices[0]]
-            
             return retrieved_paths, scores[0]
 
     def search_by_dataset(
-        self, retriever_name: str, text_query: str, dataset_name: str, k: int = 5
+        self,
+        retriever_name: str,
+        text_query: str,
+        dataset_name: str,
+        k: int = 5,
+        split_image_paths: Optional[Set[str]] = None,
     ) -> Tuple[List[str], np.ndarray]:
-        """Search only among images belonging to a specific dataset without creating a new FAISS index."""
+        """Search only among images belonging to a specific dataset (and optional split) by building a temporary index of candidates."""
         if (
             retriever_name not in self.faiss_indices
             or self.faiss_indices[retriever_name] is None
@@ -632,7 +659,13 @@ class RetrievalSystem:
 
         all_paths = self.image_paths[retriever_name]["global"]
 
-        candidate_idx = [i for i, path in enumerate(all_paths) if dataset_name in path]
+        candidate_idx = []
+        for i, path in enumerate(all_paths):
+            if dataset_name not in path:
+                continue
+            if split_image_paths is not None and path not in split_image_paths:
+                continue
+            candidate_idx.append(i)
         if not candidate_idx:
             return [], np.array([])
 

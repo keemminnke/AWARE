@@ -1,0 +1,75 @@
+
+================================================================================
+Standard Retrieval System - Test (일반 Global Search)
+🚀 GPU 배치 모드: batch_size=128
+================================================================================
+
+[1] 시스템 초기화...
+Initializing RIND-based Adaptive Retrieval Strategy...
+Loading CLIP text model for attention analysis: openai/clip-vit-large-patch14-336...
+CLIP attention analyzer initialized!
+RIND Strategy initialized! (threshold=0.015000)
+Loading CLIP tokenizer for token mapping...
+CLIP tokenizer loaded!
+
+[2] 데이터 로드...
+Loading image-caption dataset...
+Loaded 124287 queries
+  → 총 124,287개 쿼리 로드
+  → 데이터셋 'MSCOCO Karpathy' 필터링: 123,287개
+Loading image-caption dataset...
+Loaded 124287 queries
+  → Split 'test' 검색 범위: 5,000개 이미지
+  → Split 'test' 쿼리: 5,000개
+
+[3] CLIP Retriever 초기화...
+Initializing retriever models...
+Loading CLIP model (openai/clip-vit-large-patch14-336)...
+Using a slow image processor as `use_fast` is unset and a slow processor was saved with this model. `use_fast=True` will be the default behavior in v4.52, even if the model was saved with a slow processor. This will result in minor differences in outputs. You'll still be able to use a slow processor with `use_fast=False`.
+CLIP model loaded successfully!
+All retriever models initialized!
+
+[4] 임베딩 및 FAISS 인덱스 로드...
+Loaded 124287 global embeddings for CLIP.
+Loading FAISS index for CLIP from data/clip_faiss_index.bin...
+FAISS index for CLIP loaded with 124287 vectors.
+
+================================================================================
+테스트 시작: 5,000개 쿼리
+데이터셋: MSCOCO Karpathy (test split)
+모드: 전체 쿼리 테스트 (5,000개)
+================================================================================
+
+Processing batches:   0%|                                                         | 0/5000 [00:00<?]Processing batches:   3%|█▎                                                 | 128/5000 [00:04<02:54]Processing batches:   5%|██▌                                                | 256/5000 [00:09<02:48]Processing batches:   8%|███▉                                               | 384/5000 [00:13<02:41]Processing batches:  10%|█████▏                                             | 512/5000 [00:17<02:35]Processing batches:  10%|█████▏                                             | 512/5000 [00:22<02:35]Processing batches:  13%|██████▌                                            | 640/5000 [00:22<02:31]Processing batches:  15%|███████▊                                           | 768/5000 [00:26<02:25]Processing batches:  18%|█████████▏                                         | 896/5000 [00:31<02:21]Processing batches:  20%|██████████▏                                       | 1024/5000 [00:35<02:17]Processing batches:  23%|███████████▌                                      | 1152/5000 [00:39<02:12]Processing batches:  23%|███████████▌                                      | 1152/5000 [00:44<02:12]Processing batches:  26%|████████████▊                                     | 1280/5000 [00:44<02:08]Processing batches:  28%|██████████████                                    | 1408/5000 [00:48<02:03]Processing batches:  31%|███████████████▎                                  | 1536/5000 [00:53<01:59]Processing batches:  33%|████████████████▋                                 | 1664/5000 [00:57<01:55]Processing batches:  36%|█████████████████▉                                | 1792/5000 [01:02<01:51]Processing batches:  36%|█████████████████▉                                | 1792/5000 [01:06<01:51]Processing batches:  38%|███████████████████▏                              | 1920/5000 [01:06<01:46]Processing batches:  41%|████████████████████▍                             | 2048/5000 [01:11<01:45]Processing batches:  44%|█████████████████████▊                            | 2176/5000 [01:15<01:39]Processing batches:  46%|███████████████████████                           | 2304/5000 [01:20<01:34]Processing batches:  49%|████████████████████████▎                         | 2432/5000 [01:24<01:29]Processing batches:  49%|████████████████████████▎                         | 2432/5000 [01:29<01:29]Processing batches:  51%|█████████████████████████▌                        | 2560/5000 [01:29<01:24]Processing batches:  54%|██████████████████████████▉                       | 2688/5000 [01:33<01:19]Processing batches:  56%|████████████████████████████▏                     | 2816/5000 [01:37<01:15]Processing batches:  59%|█████████████████████████████▍                    | 2944/5000 [01:42<01:11]Processing batches:  61%|██████████████████████████████▋                   | 3072/5000 [01:46<01:07]Processing batches:  61%|██████████████████████████████▋                   | 3072/5000 [01:51<01:07]Processing batches:  64%|████████████████████████████████                  | 3200/5000 [01:51<01:02]Processing batches:  67%|█████████████████████████████████▎                | 3328/5000 [01:55<00:58]Processing batches:  69%|██████████████████████████████████▌               | 3456/5000 [02:00<00:54]Processing batches:  72%|███████████████████████████████████▊              | 3584/5000 [02:05<00:50]Processing batches:  74%|█████████████████████████████████████             | 3712/5000 [02:09<00:45]Processing batches:  74%|█████████████████████████████████████             | 3712/5000 [02:14<00:45]Processing batches:  77%|██████████████████████████████████████▍           | 3840/5000 [02:14<00:41]Processing batches:  79%|███████████████████████████████████████▋          | 3968/5000 [02:18<00:36]Processing batches:  82%|████████████████████████████████████████▉         | 4096/5000 [02:23<00:31]Processing batches:  84%|██████████████████████████████████████████▏       | 4224/5000 [02:27<00:27]Processing batches:  87%|███████████████████████████████████████████▌      | 4352/5000 [02:32<00:22]Processing batches:  87%|███████████████████████████████████████████▌      | 4352/5000 [02:36<00:22]Processing batches:  90%|████████████████████████████████████████████▊     | 4480/5000 [02:36<00:18]Processing batches:  92%|██████████████████████████████████████████████    | 4608/5000 [02:40<00:13]Processing batches:  95%|███████████████████████████████████████████████▎  | 4736/5000 [02:45<00:09]Processing batches:  97%|████████████████████████████████████████████████▋ | 4864/5000 [02:49<00:04]Processing batches: 100%|█████████████████████████████████████████████████▉| 4992/5000 [02:54<00:00]Processing batches: 100%|█████████████████████████████████████████████████▉| 4992/5000 [02:54<00:00]Processing batches: 100%|██████████████████████████████████████████████████| 5000/5000 [02:54<00:00]Processing batches: 100%|██████████████████████████████████████████████████| 5000/5000 [02:54<00:00]
+================================================================================
+테스트 완료
+================================================================================
+
+================================================================================
+최종 성능 평가 결과 (총 5000개 쿼리)
+================================================================================
+
+Metric          @1       @5       @10      @20      @30     
+-----------------------------------------------------------------
+Recall            32.64   42.26   42.28   42.28   42.28 
+NDCG              32.64   38.34   38.34   38.34   38.34 
+
+MRR:            0.3698
+
+평균 Latency: 34.85 ms/쿼리
+최대 Latency: 38.56 ms | 최소 Latency: 33.80 ms
+
+순위 분포 (Ground Truth 발견 위치):
+  Rank  1: 1632개 ( 32.6%) ████████████████
+  Rank  2: 357개 (  7.1%) ███
+  Rank  3:  93개 (  1.9%) 
+  Rank  4:  26개 (  0.5%) 
+  Rank  5:   5개 (  0.1%) 
+  Rank  6:   1개 (  0.0%) 
+================================================================================
+
+============================================================
+Standard Retrieval Statistics:
+  Total queries: 5000
+  All queries used global search (adaptive disabled)
+============================================================

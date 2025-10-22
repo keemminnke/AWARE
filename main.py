@@ -16,15 +16,21 @@ from src.metrics import RetrievalEvaluator
 
 
 DATASET_ALIASES = {
-    "mscoco": "mscoco2014",
-    "mscoco2014": "mscoco2014",
-    "flickr": "flickr30k",
-    "flickr30k": "flickr30k",
+    "mscoco": "mscoco2014_karpathy",
+    "mscoco2014": "mscoco2014_karpathy",
+    "flickr": "flickr_1k_test",
+    "flickr30k": "flickr_1k_test",
 }
 
 DATASET_DISPLAY = {
-    "mscoco2014": "MSCOCO 2014",
-    "flickr30k": "Flickr30K",
+    "mscoco2014_karpathy": "MSCOCO Karpathy",
+    "flickr_1k_test": "Flickr 1K Test",
+}
+
+# 데이터셋 이름 → 경로 필터링용 문자열 매핑
+DATASET_TO_PATH_FILTER = {
+    "mscoco2014_karpathy": "mscoco2014",
+    "flickr_1k_test": "flickr_1k",
 }
 
 
@@ -43,9 +49,9 @@ def display_dataset(name: Optional[str]) -> str:
 def guess_dataset_from_path(path: str) -> str:
     lower = path.lower()
     if "mscoco" in lower:
-        return DATASET_DISPLAY.get("mscoco2014", "MSCOCO")
+        return DATASET_DISPLAY.get("mscoco2014_karpathy", "MSCOCO")
     if "flickr" in lower:
-        return DATASET_DISPLAY.get("flickr30k", "FLICKR30K")
+        return DATASET_DISPLAY.get("flickr_1k_test", "FLICKR")
     return "UNKNOWN"
 
 
@@ -59,6 +65,7 @@ def process_batch(
     mrr_scores,
     strategy_counts,
     use_progress_bar,
+    split_image_paths=None,
 ):
     """배치 쿼리 처리 (GPU 효율성 향상)"""
     import os
@@ -71,16 +78,20 @@ def process_batch(
 
     # 배치 검색 수행
     start_time = time.time()
+    # 경로 필터링용 데이터셋 이름 변환
+    path_filter = DATASET_TO_PATH_FILTER.get(args.dataset, args.dataset) if args.dataset else None
     batch_results = system.adaptive_search_batch_gpu(
         retriever_name="CLIP",
         questions=batch_questions,
         query_indices=batch_indices,
         k=search_k,
         verbose=False,
-        dataset_name=args.dataset,
+        dataset_name=path_filter,
         use_weighted_query=args.use_adaptive,
         boost_factor=args.boost_factor,
+        blend_alpha=args.blend_alpha,
         batch_size=args.batch_size,
+        split_image_paths=split_image_paths,
     )
     end_time = time.time()
     batch_latency = (end_time - start_time) * 1000 / len(batch_queries)
@@ -145,7 +156,7 @@ def process_batch(
     return batch_latency
 
 
-def test_adaptive_search(args):
+def test_adaptive_search(args, split_image_paths=None):
     """Adaptive search 테스트"""
 
     print("\n" + "=" * 80)
@@ -198,6 +209,35 @@ def test_adaptive_search(args):
             available = ", ".join(display_dataset(name) for name in DATASET_DISPLAY)
             print(f"사용 가능한 데이터셋: {available}")
             sys.exit(1)
+    
+    # Split 필터링 (MSCOCO Karpathy)
+    split_image_paths = None
+    if args.split:
+        # 먼저 검색 범위용 이미지 경로 목록을 전체 데이터에서 생성
+        all_data = system.load_data()
+        split_image_paths = set()
+        for entry in all_data:
+            if entry.get("split", "").lower() == args.split.lower():
+                split_image_paths.add(entry["img_path"])
+        
+        print(
+            f"  → Split '{args.split}' 검색 범위: {len(split_image_paths):,}개 이미지"
+        )
+        
+        # 그 다음 쿼리 필터링
+        original_count = len(queries)
+        queries = [
+            q for q in queries if q.get("split", "").lower() == args.split.lower()
+        ]
+        print(
+            f"  → Split '{args.split}' 쿼리: {len(queries):,}개"
+        )
+        
+        if len(queries) == 0:
+            print(
+                f"\n오류: Split '{args.split}'에 해당하는 쿼리가 없습니다."
+            )
+            sys.exit(1)
 
     # Retriever 초기화
     print(f"\n[3] CLIP Retriever 초기화...")
@@ -237,7 +277,10 @@ def test_adaptive_search(args):
     print(f"\n{'='*80}")
     print(f"테스트 시작: {len(test_queries):,}개 쿼리")
     if args.dataset:
-        print(f"데이터셋: {display_dataset(args.dataset)}")
+        dataset_info = display_dataset(args.dataset)
+        if args.split:
+            dataset_info += f" ({args.split} split)"
+        print(f"데이터셋: {dataset_info}")
 
     # max_queries 처리: -1이면 전체, 그 외에는 해당 개수만큼
     if args.max_queries == -1:
@@ -285,6 +328,7 @@ def test_adaptive_search(args):
                 mrr_scores,
                 strategy_counts,
                 use_progress_bar,
+                split_image_paths,
             )
 
             latencies.append(batch_latency)
@@ -373,15 +417,19 @@ def test_adaptive_search(args):
 
             # Adaptive search 수행 (평가를 위해 최소 30개 검색)
             search_k = max(args.top_k, 30)
+            # 경로 필터링용 데이터셋 이름 변환
+            path_filter = DATASET_TO_PATH_FILTER.get(args.dataset, args.dataset) if args.dataset else None
             paths, scores, info = system.adaptive_search(
                 retriever_name="CLIP",
                 question=question,
                 query_idx=idx,
                 k=search_k,
                 verbose=args.verbose,
-                dataset_name=args.dataset,  # 데이터셋 필터링 추가
+                dataset_name=path_filter,  # 경로 필터링용 문자열 사용
                 use_weighted_query=args.use_adaptive,  # 가중치 쿼리 사용 여부
                 boost_factor=args.boost_factor,
+                blend_alpha=args.blend_alpha,
+                split_image_paths=split_image_paths,
             )
 
             # 전략 카운트 업데이트
@@ -618,6 +666,12 @@ def main():
         help="테스트할 데이터셋 선택 (mscoco|mscoco2014|flickr|flickr30k, 미지정시 전체)",
     )
     parser.add_argument(
+        "--split",
+        type=str,
+        default=None,
+        help="데이터 split 선택 (train|val|test|restval, MSCOCO Karpathy용)",
+    )
+    parser.add_argument(
         "--query_indices",
         type=str,
         default=None,
@@ -677,6 +731,12 @@ def main():
         type=float,
         default=2.0,
         help="중요 토큰 가중치 배율 - 중요 토큰을 몇 배 강조할지 (default: 2.0, 1.0=균등)",
+    )
+    parser.add_argument(
+        "--blend_alpha",
+        type=float,
+        default=0.3,
+        help="EOS-weighted 임베딩 블렌딩 비율 - 0=EOS만, 1=weighted만 (default: 0.3)",
     )
 
     # 데이터 경로
