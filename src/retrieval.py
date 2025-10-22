@@ -3,11 +3,11 @@
 import os
 import json
 import torch
-import clip
 import faiss
 import warnings
 import numpy as np
 import torch.nn.functional as F
+from contextlib import nullcontext
 
 warnings.filterwarnings("ignore")
 
@@ -15,7 +15,7 @@ from PIL import Image
 from tqdm import tqdm
 from collections import defaultdict
 from typing import List, Dict, Tuple, Optional
-from transformers import AutoModel, AutoTokenizer, AutoProcessor
+from transformers import CLIPModel, CLIPProcessor, CLIPTokenizerFast
 
 
 class BaseRetriever:
@@ -60,252 +60,231 @@ def safe_numpy_load(path):
 
 
 class CLIPRetriever(BaseRetriever):
-    """CLIP (clip-vit-large-patch14-336) Retriever"""
+    """CLIP retriever using Hugging Face Transformers (openai/clip-vit-large-patch14-336)."""
 
     def __init__(
-        self, 
+        self,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
         gpu_memory_fraction: float = 1.0,
-        use_fp16: bool = False
+        use_fp16: bool = False,
     ):
-        super().__init__("clip-vit-large-patch14-336", device)
+        super().__init__("openai/clip-vit-large-patch14-336", device)
+        self.model_name = "openai/clip-vit-large-patch14-336"
         self.gpu_memory_fraction = gpu_memory_fraction
         self.use_fp16 = use_fp16
+        self.processor: Optional[CLIPProcessor] = None
+        self.tokenizer: Optional[CLIPTokenizerFast] = None
         self.load_model()
-        self.embedding_dim = (
-            self.model.text_projection.shape[1]
-            if self.model.text_projection is not None
-            else 768
-        )  # CLIP default
+        self.embedding_dim = self.model.config.projection_dim
 
     def load_model(self):
-        """Load CLIP model"""
-        print("Loading CLIP model (ViT-L/14@336px)...")
-        
-        # GPU 메모리 제한 설정
+        """Load CLIP model via Hugging Face transformers."""
+        print(f"Loading CLIP model ({self.model_name})...")
+
         if self.device == "cuda" and self.gpu_memory_fraction < 1.0:
             torch.cuda.set_per_process_memory_fraction(self.gpu_memory_fraction, 0)
             print(f"  → GPU 메모리 제한: {self.gpu_memory_fraction*100:.0f}%")
-        
-        self.model, self.preprocess = clip.load("ViT-L/14@336px", device=self.device)
-        self.model.eval()
-        
-        # Mixed precision (FP16) 활성화
+
+        self.processor = CLIPProcessor.from_pretrained(self.model_name)
+        self.tokenizer = CLIPTokenizerFast.from_pretrained(self.model_name)
+        self.model = CLIPModel.from_pretrained(self.model_name)
+
         if self.use_fp16 and self.device == "cuda":
             self.model = self.model.half()
-            print("  → FP16 (Mixed Precision) 활성화 - 메모리 50% 절감")
-        
-        self.tokenizer = clip.tokenize
+            print("  → FP16 (Mixed Precision) 활성화 - 메모리 절감")
+
+        self.model.to(self.device)
+        self.model.eval()
         print("CLIP model loaded successfully!")
+
+    def _autocast_ctx(self):
+        return torch.cuda.amp.autocast if (self.use_fp16 and self.device == "cuda") else nullcontext
 
     def get_token_embeddings(self, text: str) -> Tuple[torch.Tensor, List[str]]:
         """
-        CLIP text encoder의 토큰별 임베딩 추출
-        
-        Returns:
-            token_embeddings: [num_tokens, hidden_dim] 각 토큰의 임베딩
-            tokens: 토큰 문자열 리스트
+        Return per-token embeddings and token strings for a given text.
         """
+        inputs = self.tokenizer(
+            text,
+            return_tensors="pt",
+            padding=False,
+            truncation=True,
+            return_attention_mask=True,
+        ).to(self.device)
+
+        ctx = self._autocast_ctx()
         with torch.no_grad():
-            # 토큰화
-            text_tokens = self.tokenizer([text], truncate=True).to(self.device)
-            
-            # CLIP의 text encoder를 통과 (마지막 projection 전)
-            # CLIP 구조: token_embedding -> transformer -> projection
-            x = self.model.token_embedding(text_tokens).type(self.model.dtype)  # [batch, n_ctx, d_model]
-            x = x + self.model.positional_embedding.type(self.model.dtype)
-            x = x.permute(1, 0, 2)  # NLD -> LND
-            x = self.model.transformer(x)
-            x = x.permute(1, 0, 2)  # LND -> NLD
-            x = self.model.ln_final(x).type(self.model.dtype)
-            
-            # [batch, n_ctx, d_model] -> [n_ctx, d_model]
-            token_embeddings = x[0]
-            
-            # 실제 사용된 토큰 문자열 추출 (디코딩)
-            tokens_ids = text_tokens[0].cpu().numpy()
-            # CLIP tokenizer는 BPE 기반이므로 단순 디코딩
-            # 실제 토큰 개수만큼만 반환 (padding 제외)
-            valid_tokens = []
-            for i, token_id in enumerate(tokens_ids):
-                if token_id == 0 and i > 0:  # padding token
-                    break
-                valid_tokens.append(i)
-            
-            return token_embeddings[:len(valid_tokens)], valid_tokens
-    
+            with ctx():
+                outputs = self.model.text_model(
+                    input_ids=inputs["input_ids"],
+                    attention_mask=inputs["attention_mask"],
+                    return_dict=True,
+                )
+
+        attention_mask = inputs["attention_mask"][0]
+        valid_len = int(attention_mask.sum().item())
+        if valid_len == 0:
+            return torch.empty(0, self.model.config.hidden_size), []
+
+        token_embeddings = outputs.last_hidden_state[0, :valid_len, :].float()
+        token_ids = inputs["input_ids"][0, :valid_len].tolist()
+        tokens = self.tokenizer.convert_ids_to_tokens(token_ids)
+        return token_embeddings, tokens
+
     def encode_text_weighted(
         self,
         text: str,
         token_weights: Optional[np.ndarray] = None,
         important_token_indices: Optional[List[int]] = None,
         boost_factor: float = 2.0,
-        blend_alpha: float = 0.3
+        blend_alpha: float = 0.3,
     ) -> np.ndarray:
         """
-        가중치가 적용된 텍스트 임베딩 생성
-        
-        전략: 표준 EOS 기반 임베딩을 먼저 추출하고, 중요 토큰 임베딩으로 보정
-        blend = (1-α)*base_emb + α*weighted_emb
-        
-        Args:
-            text: 입력 텍스트
-            token_weights: 각 토큰의 가중치 [num_tokens]. None이면 균등 가중치
-            important_token_indices: 강조할 토큰의 인덱스 리스트. token_weights가 None일 때 사용
-            boost_factor: important_token_indices에 적용할 가중치 배율
-            blend_alpha: 블렌딩 비율 (0=base only, 1=weighted only)
-            
-        Returns:
-            weighted_embedding: 가중치가 적용된 텍스트 임베딩
+        Generate a weighted text embedding while preserving the standard CLIP representation.
+
+        Strategy:
+            1. Compute the base EOS embedding (standard CLIP behaviour).
+            2. Aggregate token embeddings with the provided weights / indices.
+            3. Blend the base embedding with the weighted residual.
         """
-        # 중요 토큰이 없으면 원래 CLIP encode_text() 사용
-        # EOS 기반 임베딩이 유지되어 기본 성능 보존
-        if (token_weights is None and 
-            (important_token_indices is None or len(important_token_indices) == 0)):
+        inputs = self.tokenizer(
+            text,
+            return_tensors="pt",
+            padding=False,
+            truncation=True,
+            return_attention_mask=True,
+        ).to(self.device)
+
+        attention_mask = inputs["attention_mask"][0]
+        valid_len = int(attention_mask.sum().item())
+
+        if valid_len == 0:
             return self.encode_text(text)
-        
+
+        no_custom_weights = token_weights is None and (
+            important_token_indices is None or len(important_token_indices) == 0
+        )
+        if no_custom_weights:
+            return self.encode_text(text)
+
+        ctx = self._autocast_ctx()
         with torch.no_grad():
-            text_tokens = self.tokenizer([text], truncate=True).to(self.device)
-            
-            # 1. 표준 EOS 기반 임베딩 추출 (CLIP 원래 방식)
-            base_emb = self.model.encode_text(text_tokens)
-            base_emb = F.normalize(base_emb.float(), p=2, dim=1)
-            
-            # 2. 토큰별 임베딩 추출 (가중치 적용용)
-            # FP16 사용 시 autocast
-            if self.use_fp16 and self.device == "cuda":
-                with torch.cuda.amp.autocast():
-                    x = self.model.token_embedding(text_tokens).type(self.model.dtype)
-                    x = x + self.model.positional_embedding.type(self.model.dtype)
-                    x = x.permute(1, 0, 2)  # NLD -> LND
-                    x = self.model.transformer(x)
-                    x = x.permute(1, 0, 2)  # LND -> NLD
-                    x = self.model.ln_final(x).type(self.model.dtype)
-            else:
-                x = self.model.token_embedding(text_tokens).type(self.model.dtype)
-                x = x + self.model.positional_embedding.type(self.model.dtype)
-                x = x.permute(1, 0, 2)
-                x = self.model.transformer(x)
-                x = x.permute(1, 0, 2)
-                x = self.model.ln_final(x).type(self.model.dtype)
-            
-            # [batch, n_ctx, d_model] -> [n_ctx, d_model]
-            token_embeddings = x[0]
-            
-            # 3. 실제 유효한 토큰 수 계산
-            tokens_ids = text_tokens[0].cpu().numpy()
-            num_valid_tokens = len(tokens_ids)
-            for i, token_id in enumerate(tokens_ids):
-                if token_id == 0:  # padding 시작
-                    num_valid_tokens = i
-                    break
-            
-            # 4. 가중치 설정
-            if token_weights is not None:
-                # 명시적 가중치가 주어진 경우
-                if len(token_weights) != num_valid_tokens:
-                    if len(token_weights) < num_valid_tokens:
-                        token_weights = np.concatenate([
-                            token_weights,
-                            np.ones(num_valid_tokens - len(token_weights))
-                        ])
-                    else:
-                        token_weights = token_weights[:num_valid_tokens]
-                
-                weights = torch.tensor(token_weights, 
-                                      dtype=torch.float32, device=self.device)
-            elif important_token_indices is not None:
-                # 중요 토큰 인덱스가 주어진 경우
-                weights = torch.ones(num_valid_tokens, dtype=torch.float32, device=self.device)
-                for idx in important_token_indices:
-                    if 0 <= idx < num_valid_tokens:
-                        weights[idx] = boost_factor
-            else:
-                # 균등 가중치 (기본)
-                weights = torch.ones(num_valid_tokens, dtype=torch.float32, device=self.device)
-            
-            # 5. 가중치 정규화
-            weights = weights / weights.sum()
-            
-            # 6. Weighted pooling으로 토큰 임베딩 집계
-            weighted_emb = (weights.unsqueeze(1) * token_embeddings[:num_valid_tokens]).sum(dim=0)
-            
-            # 7. CLIP의 text projection 적용
-            if self.model.text_projection is not None:
-                weighted_emb = weighted_emb.type(self.model.text_projection.dtype)
-                weighted_emb = weighted_emb @ self.model.text_projection
-            
-            # 8. 정규화
-            weighted_emb = F.normalize(weighted_emb.unsqueeze(0).float(), p=2, dim=1)
-            
-            # 9. 블렌딩: (1-α)*base + α*weighted
-            # base_emb와 weighted_emb가 모두 정규화되어 있으므로 안전
-            blended_emb = (1.0 - blend_alpha) * base_emb + blend_alpha * weighted_emb
-            
-            # 10. 최종 정규화
-            blended_emb = F.normalize(blended_emb, p=2, dim=1)
-            
-            return blended_emb.cpu().numpy().astype(np.float32)
+            with ctx():
+                outputs = self.model.text_model(
+                    input_ids=inputs["input_ids"],
+                    attention_mask=inputs["attention_mask"],
+                    return_dict=True,
+                )
+
+        hidden_states = outputs.last_hidden_state[0, :valid_len, :].float()
+        projection = self.model.text_projection.float()
+
+        # Base embedding (EOS position)
+        last_token_index = int(torch.nonzero(attention_mask, as_tuple=False)[-1].item())
+        base_hidden = outputs.last_hidden_state[0, last_token_index, :].float()
+        base_emb = torch.matmul(base_hidden, projection)
+        base_emb = F.normalize(base_emb, dim=0)
+
+        # Prepare weights
+        if token_weights is not None:
+            weights = torch.tensor(token_weights, dtype=torch.float32, device=self.device)
+            if weights.numel() < valid_len:
+                pad = torch.ones(valid_len - weights.numel(), dtype=torch.float32, device=self.device)
+                weights = torch.cat([weights, pad], dim=0)
+            weights = weights[:valid_len]
+        else:
+            weights = torch.ones(valid_len, dtype=torch.float32, device=self.device)
+            for idx in important_token_indices or []:
+                if 0 <= idx < valid_len:
+                    weights[idx] = boost_factor
+
+        weight_sum = weights.sum()
+        if weight_sum <= 1e-6:
+            return base_emb.unsqueeze(0).cpu().numpy().astype(np.float32)
+
+        weights = weights / weight_sum
+        weighted_hidden = (weights.unsqueeze(1) * hidden_states).sum(dim=0)
+        weighted_emb = torch.matmul(weighted_hidden, projection)
+        weighted_emb = F.normalize(weighted_emb, dim=0)
+
+        if important_token_indices:
+            adaptive_alpha = min(0.5, max(0.1, 0.25 * (boost_factor - 1.0)))
+        else:
+            adaptive_alpha = min(0.5, max(0.0, blend_alpha))
+
+        combined = (1.0 - adaptive_alpha) * base_emb + adaptive_alpha * weighted_emb
+        combined = F.normalize(combined, dim=0)
+
+        return combined.unsqueeze(0).cpu().numpy().astype(np.float32)
 
     def encode_text(self, text: str) -> np.ndarray:
-        """Encode text using CLIP text encoder"""
+        inputs = self.tokenizer(
+            text,
+            return_tensors="pt",
+            padding=False,
+            truncation=True,
+            return_attention_mask=True,
+        ).to(self.device)
+
+        ctx = self._autocast_ctx()
         with torch.no_grad():
-            text_tokens = self.tokenizer([text], truncate=True).to(self.device)
-            
-            # FP16 사용 시 autocast
-            if self.use_fp16 and self.device == "cuda":
-                with torch.cuda.amp.autocast():
-                    text_features = self.model.encode_text(text_tokens)
-            else:
-                text_features = self.model.encode_text(text_tokens)
-            
-            text_features = F.normalize(text_features.float(), p=2, dim=1)
-            return text_features.cpu().numpy().astype(np.float32)
-    
+            with ctx():
+                text_features = self.model.get_text_features(**inputs)
+
+        text_features = F.normalize(text_features.float(), p=2, dim=1)
+        return text_features.cpu().numpy().astype(np.float32)
+
     def encode_text_batch(self, texts: List[str], batch_size: int = 32) -> np.ndarray:
-        """Encode multiple texts in batches for GPU efficiency"""
-        all_features = []
-        
+        """Encode multiple texts in batches for efficiency."""
+        all_features: List[np.ndarray] = []
+
         for i in range(0, len(texts), batch_size):
-            batch_texts = texts[i:i + batch_size]
+            batch_texts = texts[i : i + batch_size]
+            inputs = self.tokenizer(
+                batch_texts,
+                return_tensors="pt",
+                padding=True,
+                truncation=True,
+                return_attention_mask=True,
+            ).to(self.device)
+
+            ctx = self._autocast_ctx()
             with torch.no_grad():
-                text_tokens = self.tokenizer(batch_texts, truncate=True).to(self.device)
-                
-                # FP16 사용 시 autocast
-                if self.use_fp16 and self.device == "cuda":
-                    with torch.cuda.amp.autocast():
-                        text_features = self.model.encode_text(text_tokens)
-                else:
-                    text_features = self.model.encode_text(text_tokens)
-                
-                text_features = F.normalize(text_features.float(), p=2, dim=1)
-                all_features.append(text_features.cpu().numpy().astype(np.float32))
-        
-        # GPU 메모리 정리 (배치 끝에 한번만)
+                with ctx():
+                    text_features = self.model.get_text_features(**inputs)
+
+            text_features = F.normalize(text_features.float(), p=2, dim=1)
+            all_features.append(text_features.cpu().numpy().astype(np.float32))
+
         if self.device == "cuda":
             torch.cuda.empty_cache()
-        
+
         return np.vstack(all_features) if all_features else np.array([], dtype=np.float32)
 
     def encode_image(self, image_path: str) -> np.ndarray:
-        """Encode image using CLIP vision encoder"""
+        """Encode a single image."""
         try:
             image = Image.open(image_path).convert("RGB")
-            image_tensor = self.preprocess(image).unsqueeze(0).to(self.device)
-
-            with torch.no_grad():
-                image_features = self.model.encode_image(image_tensor)
-                image_features = F.normalize(image_features, p=2, dim=1)
-                return image_features.cpu().numpy().astype(np.float32)
         except Exception as e:
-            print(f"Error processing image {image_path}: {e}")
+            print(f"Error opening image {image_path}: {e}")
             return np.zeros((1, self.embedding_dim), dtype=np.float32)
+
+        inputs = self.processor(images=image, return_tensors="pt").to(self.device)
+
+        ctx = self._autocast_ctx()
+        with torch.no_grad():
+            with ctx():
+                image_features = self.model.get_image_features(**inputs)
+
+        image_features = F.normalize(image_features.float(), p=2, dim=1)
+        return image_features.cpu().numpy().astype(np.float32)
 
     def encode_images_batch(
         self, image_paths: List[str], batch_size: int = 32
     ) -> np.ndarray:
-        """Encode multiple images in batches"""
-        embeddings = []
+        """Encode multiple images in batches."""
+        embeddings: List[np.ndarray] = []
+
         for i in tqdm(
             range(0, len(image_paths), batch_size), desc="Encoding images with CLIP"
         ):
@@ -315,20 +294,21 @@ class CLIPRetriever(BaseRetriever):
             for path in batch_paths:
                 try:
                     image = Image.open(path).convert("RGB")
-                    image_tensor = self.preprocess(image)
-                    batch_images.append(image_tensor)
+                    batch_images.append(image)
                 except Exception as e:
                     print(f"Error processing image {path}: {e}")
-                    batch_images.append(
-                        torch.zeros(3, 336, 336)
-                    )  # Default tensor for CLIP input size
+                    batch_images.append(Image.new("RGB", (336, 336)))
 
-            if batch_images:
-                batch_tensor = torch.stack(batch_images).to(self.device)
-                with torch.no_grad():
-                    batch_features = self.model.encode_image(batch_tensor)
-                    batch_features = F.normalize(batch_features, p=2, dim=1)
-                    embeddings.extend(batch_features.cpu().numpy())
+            inputs = self.processor(images=batch_images, return_tensors="pt")
+            inputs = {k: v.to(self.device) for k, v in inputs.items()}
+
+            ctx = self._autocast_ctx()
+            with torch.no_grad():
+                with ctx():
+                    batch_features = self.model.get_image_features(**inputs)
+
+            batch_features = F.normalize(batch_features.float(), p=2, dim=1)
+            embeddings.extend(batch_features.cpu().numpy())
 
         return np.array(embeddings, dtype=np.float32)
 

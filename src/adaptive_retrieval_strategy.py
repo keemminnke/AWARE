@@ -15,7 +15,7 @@ class CLIPAttentionAnalyzer:
     
     def __init__(
         self, 
-        model_name: str = "openai/clip-vit-large-patch14",
+        model_name: str = "openai/clip-vit-large-patch14-336",
         top_layers: int = 4,
         device: str = "cuda"
     ):
@@ -461,7 +461,7 @@ class AdaptiveRetrievalStrategy:
 
 
 def create_adaptive_retrieval_strategy(
-    clip_model_name: str = "openai/clip-vit-large-patch14",
+    clip_model_name: str = "openai/clip-vit-large-patch14-336",
     device: str = "cuda",
     min_token_weight: float = 0.05,
     rind_threshold: float = 0.015,
@@ -504,4 +504,3 @@ if __name__ == "__main__":
     
     for query in test_queries:
         result = strategy.process_query(query, verbose=True)
-

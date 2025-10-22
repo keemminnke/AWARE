@@ -32,8 +32,10 @@ class DatasetDownloader:
 class MSCOCOLoader:
     """Loading MSCOCO Dataset (Image&Caption)"""
 
-    def __init__(self, data_dir="data/mscoco", coco_files=["train2017"]):
+    def __init__(self, data_dir="data/mscoco2014", coco_files=None):
         self.data_dir = data_dir
+        if coco_files is None:
+            coco_files = ["train2014", "val2014", "test2014"]
         self.coco_files = coco_files
 
     def load(self):
@@ -72,7 +74,7 @@ class MSCOCOLoader:
                         "img_id": img_id,
                         "img_path": img_path,
                         "captions": captions,
-                        "dataset": "mscoco",
+                        "dataset": "mscoco2014",
                     }
                 )
                 img_id += 1
@@ -82,33 +84,35 @@ class MSCOCOLoader:
 
 
 class FlickrLoader:
-    """Loading Flickr Dataset (Image&Caption)"""
+    """Loading Flickr30K Dataset (Image&Caption)"""
 
-    def __init__(self, data_dir="data/flickr", start_idx=0):
+    def __init__(self, data_dir="data/flickr30k", start_idx=0):
         self.data_dir = data_dir
         self.start_idx = start_idx
 
     def load(self):
-        csv_path = os.path.join(self.data_dir, "results.csv")
+        csv_path = os.path.join(self.data_dir, "captions.txt")
         df = pd.read_csv(
             csv_path,
-            delimiter="|",
-            header=None,
-            names=["image_name", "caption_idx", "caption"],
+            delimiter=",",
+            header=0,
+            names=None,
         )
+        # Rename columns for consistency
+        df.columns = ["image_name", "caption"]
         grouped = df.groupby("image_name")["caption"].apply(list).reset_index()
 
         image_entries = []
         for idx, row in grouped.iterrows():
             img_path = os.path.join(
-                self.data_dir, "flickr30k_images", row["image_name"]
+                self.data_dir, "Images", row["image_name"]
             )
             image_entries.append(
                 {
                     "img_id": idx + self.start_idx,
                     "img_path": img_path,
                     "captions": row["caption"],
-                    "dataset": "flickr",
+                    "dataset": "flickr30k",
                 }
             )
 
@@ -147,21 +151,21 @@ def get_args():
     parser.add_argument(
         "--task", type=str, default="download", choices=["download", "merge"]
     )
-    parser.add_argument("--mscoco_path", type=str, default="data/mscoco")
+    parser.add_argument("--mscoco_path", type=str, default="data/mscoco2014")
     parser.add_argument(
         "--coco_files",
         type=str,
         nargs="+",
-        default=["train2017"],
-        choices=["train2017", "val2017"],
+        default=["train2014", "val2014", "test2014"],
+        choices=["train2014", "val2014", "test2014", "train2017", "val2017"],
     )
-    parser.add_argument("--flickr_path", type=str, default="data/flickr")
+    parser.add_argument("--flickr_path", type=str, default="data/flickr30k")
     parser.add_argument("--output_path", type=str, default="data/anno.json")
 
     parser.add_argument(
-        "--kaggle_path", type=str, default="hsankesara/flickr-image-dataset"
+        "--kaggle_path", type=str, default="adityajn105/flickr30k"
     )
-    parser.add_argument("--download_path", type=str, default="data/flickr")
+    parser.add_argument("--download_path", type=str, default="data/flickr30k")
     return parser.parse_args()
 
 

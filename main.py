@@ -6,12 +6,47 @@ Adaptive Retrieval System - Main Entry Point
 import argparse
 import sys, time
 from pathlib import Path
+from typing import Optional
 from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 from src.adaptive_retrieval import AdaptiveRetrievalSystem
 from src.metrics import RetrievalEvaluator
+
+
+DATASET_ALIASES = {
+    "mscoco": "mscoco2014",
+    "mscoco2014": "mscoco2014",
+    "flickr": "flickr30k",
+    "flickr30k": "flickr30k",
+}
+
+DATASET_DISPLAY = {
+    "mscoco2014": "MSCOCO 2014",
+    "flickr30k": "Flickr30K",
+}
+
+
+def canonical_dataset_name(name: Optional[str]) -> Optional[str]:
+    if not name:
+        return None
+    return DATASET_ALIASES.get(name.lower(), name.lower())
+
+
+def display_dataset(name: Optional[str]) -> str:
+    if not name:
+        return "UNKNOWN"
+    return DATASET_DISPLAY.get(name.lower(), name.upper())
+
+
+def guess_dataset_from_path(path: str) -> str:
+    lower = path.lower()
+    if "mscoco" in lower:
+        return DATASET_DISPLAY.get("mscoco2014", "MSCOCO")
+    if "flickr" in lower:
+        return DATASET_DISPLAY.get("flickr30k", "FLICKR30K")
+    return "UNKNOWN"
 
 
 def process_batch(
@@ -80,7 +115,7 @@ def process_batch(
             print(f"{'─'*80}")
             print(f"Question: {question[:100]}...")
             print(f"Image: {query_data['img_path']}")
-            print(f"Dataset: {query_data.get('dataset', 'unknown').upper()}")
+            print(f"Dataset: {display_dataset(query_data.get('dataset'))}")
 
             if args.use_adaptive:
                 print(f"\n전략: {info['strategy'].upper()}")
@@ -96,7 +131,10 @@ def process_batch(
                 zip(paths[: args.top_k], scores[: args.top_k]), 1
             ):
                 is_gt = "✓ GT" if path == query_data["img_path"] else ""
-                print(f"  {j}. {os.path.basename(path):<30} ({score:.4f}) {is_gt}")
+                dataset_label = guess_dataset_from_path(path)
+                print(
+                    f"  {j}. [{dataset_label:11s}] {os.path.basename(path):<30} ({score:.4f}) {is_gt}"
+                )
 
             # 실시간 성능
             print(f"\n실시간 성능:")
@@ -149,11 +187,16 @@ def test_adaptive_search(args):
         queries = [
             q for q in queries if q.get("dataset", "").lower() == args.dataset.lower()
         ]
-        print(f"  → 데이터셋 '{args.dataset}' 필터링: {len(queries):,}개")
+        print(
+            f"  → 데이터셋 '{display_dataset(args.dataset)}' 필터링: {len(queries):,}개"
+        )
 
         if len(queries) == 0:
-            print(f"\n오류: '{args.dataset}' 데이터셋에 해당하는 쿼리가 없습니다.")
-            print(f"사용 가능한 데이터셋: mscoco, flickr")
+            print(
+                f"\n오류: '{display_dataset(args.dataset)}' 데이터셋에 해당하는 쿼리가 없습니다."
+            )
+            available = ", ".join(display_dataset(name) for name in DATASET_DISPLAY)
+            print(f"사용 가능한 데이터셋: {available}")
             sys.exit(1)
 
     # Retriever 초기화
@@ -194,7 +237,7 @@ def test_adaptive_search(args):
     print(f"\n{'='*80}")
     print(f"테스트 시작: {len(test_queries):,}개 쿼리")
     if args.dataset:
-        print(f"데이터셋: {args.dataset.upper()}")
+        print(f"데이터셋: {display_dataset(args.dataset)}")
 
     # max_queries 처리: -1이면 전체, 그 외에는 해당 개수만큼
     if args.max_queries == -1:
@@ -326,7 +369,7 @@ def test_adaptive_search(args):
                 print(f"{'─'*80}")
                 print(f"Question: {question[:100]}...")
                 print(f"Image: {query_data['img_path']}")
-                print(f"Dataset: {query_data.get('dataset', 'unknown').upper()}")
+                print(f"Dataset: {display_dataset(query_data.get('dataset'))}")
 
             # Adaptive search 수행 (평가를 위해 최소 30개 검색)
             search_k = max(args.top_k, 30)
@@ -372,11 +415,11 @@ def test_adaptive_search(args):
                 print(f"\nTop {min(args.top_k, len(paths))} 검색 결과:")
                 for i, (path, score) in enumerate(zip(paths, scores)):
                     filename = path.split("/")[-1]
-                    dataset = "MSCOCO" if "mscoco" in path else "Flickr"
+                    dataset = guess_dataset_from_path(path)
                     # Ground truth와 비교
                     is_gt = "✓ GT" if path == query_data["img_path"] else ""
                     print(
-                        f"  {i+1}. [{dataset:7s}] {filename:30s} (score={score:.4f}) {is_gt}"
+                        f"  {i+1}. [{dataset:11s}] {filename:30s} (score={score:.4f}) {is_gt}"
                     )
 
             # 성능 평가 (여러 k 값에 대해)
@@ -542,15 +585,15 @@ def main():
 예제:
   # 일반 global search (10개만)
   python3 main.py --dataset mscoco --max_queries 10
-  
-  # MSCOCO 전체 데이터셋 테스트
-  python3 main.py --dataset mscoco --max_queries -1
-  
-  # Flickr 전체 데이터셋 Weighted Adaptive 모드
-  python3 main.py --use_adaptive --dataset flickr --max_queries -1
-  
+ 
+  # MSCOCO 2014 전체 데이터셋 테스트
+  python3 main.py --dataset mscoco2014 --max_queries -1
+ 
+  # Flickr30K 전체 데이터셋 Weighted Adaptive 모드
+  python3 main.py --use_adaptive --dataset flickr30k --max_queries -1
+ 
   # Weighted Adaptive retrieval 사용 (10개)
-  python3 main.py --use_adaptive --dataset mscoco --max_queries 10
+  python3 main.py --use_adaptive --dataset mscoco2014 --max_queries 10
   
   # Boost factor 조정 (중요 토큰을 3배 강조)
   python3 main.py --use_adaptive --boost_factor 3.0 --max_queries 10
@@ -570,9 +613,9 @@ def main():
     parser.add_argument(
         "--dataset",
         type=str,
-        choices=["mscoco", "flickr"],
+        choices=["mscoco", "mscoco2014", "flickr", "flickr30k"],
         default=None,
-        help="테스트할 데이터셋 선택 (mscoco 또는 flickr, 미지정시 전체)",
+        help="테스트할 데이터셋 선택 (mscoco|mscoco2014|flickr|flickr30k, 미지정시 전체)",
     )
     parser.add_argument(
         "--query_indices",
@@ -642,6 +685,8 @@ def main():
     )
 
     args = parser.parse_args()
+    args.dataset_original = args.dataset
+    args.dataset = canonical_dataset_name(args.dataset)
 
     # 테스트 실행
     try:

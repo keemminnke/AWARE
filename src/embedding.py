@@ -95,6 +95,9 @@ def get_args():
         "--device", type=str, default="auto", help="Device to use (auto, cpu, cuda)"
     )
     parser.add_argument("--output_dir", type=str, default="data")
+    parser.add_argument(
+        "--use_gpu_faiss", action="store_true", help="Use GPU for FAISS indexing"
+    )
 
     args = parser.parse_args()
     return args

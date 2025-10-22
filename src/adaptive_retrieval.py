@@ -40,7 +40,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         # RIND 기반 Adaptive Retrieval 전략 초기화
         print("Initializing RIND-based Adaptive Retrieval Strategy...")
         self.adaptive_strategy = create_adaptive_retrieval_strategy(
-            clip_model_name="openai/clip-vit-large-patch14",
+            clip_model_name="openai/clip-vit-large-patch14-336",
             device=device,
             min_token_weight=min_token_weight,
             rind_threshold=rind_threshold,
@@ -50,7 +50,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         # CLIP Tokenizer 초기화 (한번만, offset mapping 지원)
         print("Loading CLIP tokenizer for token mapping...")
         from transformers import CLIPTokenizerFast
-        self.clip_tokenizer = CLIPTokenizerFast.from_pretrained("openai/clip-vit-large-patch14")
+        self.clip_tokenizer = CLIPTokenizerFast.from_pretrained("openai/clip-vit-large-patch14-336")
         print("CLIP tokenizer loaded!")
 
         # 통계 추적

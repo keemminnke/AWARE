@@ -27,17 +27,17 @@ CLIP Attention 기반 동적 검색 전략 결정 시스템
 ### 1. 일반 Global Search (Standard Mode, 10개)
 
 ```bash
-python3 main.py --dataset mscoco --max_queries 10
+python3 main.py --dataset mscoco2014 --max_queries 10
 ```
 
 ### 2. 전체 데이터셋 테스트 (진행 바 모드)
 
 ```bash
-# MSCOCO 전체 (118,287개) - 약 5-10시간
-python3 main.py --dataset mscoco --max_queries -1
+# MSCOCO 2014 전체 (train+val, 123,287개) - 약 5-10시간
+python3 main.py --dataset mscoco2014 --max_queries -1
 
-# Flickr 전체 (31,784개) - 약 1-3시간
-python3 main.py --dataset flickr --max_queries -1
+# Flickr30K 전체 (31,783개) - 약 1-3시간
+python3 main.py --dataset flickr30k --max_queries -1
 
 # 진행 바 출력 예시:
 # Processing queries: |████████░░| 10000/31784 [0:25:30<0:54:20] 
@@ -50,20 +50,20 @@ python3 main.py --dataset flickr --max_queries -1
 
 ```bash
 # Adaptive mode 활성화 (10개)
-python3 main.py --use_adaptive --dataset mscoco --max_queries 10
+python3 main.py --use_adaptive --dataset mscoco2014 --max_queries 10
 
 # Adaptive mode + 전체
-python3 main.py --use_adaptive --dataset flickr --max_queries -1
+python3 main.py --use_adaptive --dataset flickr30k --max_queries -1
 ```
 
 ### 4. GPU 배치 모드 (속도 향상)
 
 ```bash
 # 배치 크기 64로 빠르게 처리
-python3 main.py --dataset mscoco --max_queries -1 --batch_size 64
+python3 main.py --dataset mscoco2014 --max_queries -1 --batch_size 64
 
 # Adaptive + 배치 모드 (최고 성능)
-python3 main.py --use_adaptive --dataset flickr --max_queries -1 --batch_size 128
+python3 main.py --use_adaptive --dataset flickr30k --max_queries -1 --batch_size 128
 ```
 
 **💡 배치 처리 장점:**
@@ -76,13 +76,13 @@ python3 main.py --use_adaptive --dataset flickr --max_queries -1 --batch_size 12
 
 ```bash
 # GPU 메모리 50%만 사용
-python3 main.py --dataset mscoco --max_queries -1 --gpu_memory_fraction 0.5
+python3 main.py --dataset mscoco2014 --max_queries -1 --gpu_memory_fraction 0.5
 
 # FP16 (Mixed Precision) - 메모리 50% 절감
-python3 main.py --dataset flickr --max_queries -1 --use_fp16
+python3 main.py --dataset flickr30k --max_queries -1 --use_fp16
 
 # 메모리 절약 + 배치 (최적화)
-python3 main.py --use_adaptive --dataset mscoco --max_queries -1 \
+python3 main.py --use_adaptive --dataset mscoco2014 --max_queries -1 \
   --use_fp16 --gpu_memory_fraction 0.7 --batch_size 128
 ```
 
@@ -121,7 +121,7 @@ python3 main.py
 
 #### 테스트 설정
 ```bash
---dataset mscoco|flickr  # 데이터셋 선택 (미지정시 전체)
+--dataset mscoco|mscoco2014|flickr|flickr30k  # 데이터셋 선택 (미지정시 전체)
 --query_indices 0,10,100 # 특정 쿼리 인덱스 지정
 --max_queries N          # 최대 테스트 개수 (default: 100, -1이면 전체)
 --top_k N                # 검색할 이미지 개수 (default: 5)
@@ -145,22 +145,22 @@ python3 main.py
 
 #### 예제 1: Standard Mode - 일반 Global Search (10개)
 ```bash
-python3 main.py --dataset mscoco --max_queries 10
+python3 main.py --dataset mscoco2014 --max_queries 10
 ```
 
-#### 예제 2: MSCOCO 전체 데이터셋 테스트
+#### 예제 2: MSCOCO 2014 전체 데이터셋 테스트
 ```bash
-python3 main.py --dataset mscoco --max_queries -1
+python3 main.py --dataset mscoco2014 --max_queries -1
 ```
 
-#### 예제 3: Flickr 전체 데이터셋 Adaptive 모드
+#### 예제 3: Flickr30K 전체 데이터셋 Adaptive 모드
 ```bash
-python3 main.py --use_adaptive --dataset flickr --max_queries -1
+python3 main.py --use_adaptive --dataset flickr30k --max_queries -1
 ```
 
 #### 예제 4: Adaptive Mode - 임계값 기반 전략 선택 (10개)
 ```bash
-python3 main.py --use_adaptive --dataset mscoco --max_queries 10
+python3 main.py --use_adaptive --dataset mscoco2014 --max_queries 10
 ```
 
 #### 예제 5: 특정 쿼리 집중 분석 (Adaptive)
@@ -170,7 +170,7 @@ python3 main.py --use_adaptive --query_indices 0,100,1000 --top_k 10 --verbose
 
 #### 예제 6: Adaptive + 더 관대한 기준 (더 많은 쿼리가 Focused로)
 ```bash
-python3 main.py --use_adaptive --dataset mscoco --entropy_threshold 3.0 --concentration_threshold 0.3
+python3 main.py --use_adaptive --dataset mscoco2014 --entropy_threshold 3.0 --concentration_threshold 0.3
 ```
 
 ## 데이터 구조
@@ -180,13 +180,13 @@ python3 main.py --use_adaptive --dataset mscoco --entropy_threshold 3.0 --concen
 ```json
 {
   "img_id": 0,
-  "img_path": "data/mscoco/val2017/000000397133.jpg",
+  "img_path": "data/mscoco2014/val2014/COCO_val2014_000000397133.jpg",
   "captions": [
     "A man is in a kitchen making pizzas.",
     "Man in apron standing on front of oven...",
     ...
   ],
-  "dataset": "mscoco"
+  "dataset": "mscoco2014"
 }
 ```
 
@@ -197,8 +197,8 @@ python3 main.py --use_adaptive --dataset mscoco --entropy_threshold 3.0 --concen
 
 ### 데이터셋 정보
 
-- **MSCOCO**: 123,287개 (79.5%)
-- **Flickr**: 31,784개 (20.5%)
+- **MSCOCO 2014 (train+val)**: 123,287개 (약 79%)
+- **Flickr30K**: 31,783개 (약 21%)
 
 ## 동작 원리
 
@@ -418,5 +418,3 @@ Adaptive Retrieval Statistics:
 **A**: 임베딩 파일이 큼. 최소 4GB RAM 필요
 
 ---
-
-

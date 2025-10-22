@@ -526,9 +526,8 @@ scores = q_weighted · E_images^T
 **사용법**:
 ```bash
 # 권장: 순수 Global 검색 (최고 성능)
-python main.py --dataset flickr --max_queries 100 --data_path data
+python main.py --dataset flickr30k --max_queries 100 --data_path data
 
 # RIND Adaptive (실험용)
-python main.py --dataset flickr --max_queries 100 --use_adaptive --data_path data
+python main.py --dataset flickr30k --max_queries 100 --use_adaptive --data_path data
 ```
-
