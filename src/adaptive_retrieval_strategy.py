@@ -377,8 +377,11 @@ class AdaptiveRetrievalStrategy:
         # RIND 점수 내림차순 정렬
         key_tokens.sort(key=lambda x: x[1], reverse=True)
         
-        # Top-k 토큰만 반환 (실용적 안전장치)
-        return key_tokens[:self.max_key_tokens]
+        # 동적 제한: 쿼리 길이의 절반, 최대 max_key_tokens
+        total_tokens = len(doc)
+        dynamic_limit = min(self.max_key_tokens, max(1, total_tokens // 2))
+        
+        return key_tokens[:dynamic_limit]
     
     def process_query(
         self,
@@ -561,7 +564,7 @@ def create_adaptive_retrieval_strategy(
     """
     analyzer = CLIPAttentionAnalyzer(
         model_name=clip_model_name,
-        top_layers=4,
+        top_layers=1,  # 마지막 레이어만 사용
         device=device
     )
     

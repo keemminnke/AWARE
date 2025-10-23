@@ -12,13 +12,13 @@
 
 ## 1. CLIP Attention 가중치 계산
 
-### 상위 레이어 평균
+### 마지막 레이어 Attention
 
 \[
-\bar{\mathbf{A}} = \frac{1}{L' \cdot H} \sum_{\ell=L-L'+1}^{L} \sum_{h=1}^{H} \mathbf{A}^{(\ell)}_{h}
+\bar{\mathbf{A}} = \frac{1}{H} \sum_{h=1}^{H} \mathbf{A}^{(L)}_{h}
 \]
 
-- \(L' = 4\): 상위 4개 레이어 사용
+- \(L\): 마지막 레이어만 사용 (성능 동일, 계산량 감소)
 
 ### 토큰별 Attention Mass
 
@@ -151,6 +151,7 @@ q_final = (1-γ) · q_base + γ · q_weighted
 | **θ (RIND threshold)** | θ | **0.0387** | 전략 결정 + 토큰 선택 (핵심) |
 | Boost factor | β | 1.5 | 중요 토큰 강조 배율 (max 3.0) |
 | Blend alpha | γ | 0.2 | Base-weighted 블렌딩 비율 |
+| Attention layers | - | 1 | 마지막 레이어만 사용 |
 | Max key tokens | - | 5 | 최대 키워드 개수 (안전장치) |
 
 **핵심**: θ 하나만 튜닝!
