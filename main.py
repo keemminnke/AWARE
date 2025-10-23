@@ -783,7 +783,7 @@ def main():
         "--boost_factor",
         type=float,
         default=1.5,
-        help="중요 토큰 가중치 배율 - 중요 토큰을 몇 배 강조할지 (default: 1.5, 튜닝됨)",
+        help="중요 토큰 가중치 배율 - 중요 토큰을 몇 배 강조할지 (default: 1.5, 튜닝됨)",                                                                                                                                                                                                                                                                                                                                                     
     )
     parser.add_argument(
         "--blend_alpha",
