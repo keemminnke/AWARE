@@ -20,9 +20,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
     def __init__(
         self,
         data_path: str = "data",
-        # RIND 기반 Adaptive Retrieval 파라미터
-        min_token_weight: float = 0.05,
-        rind_threshold: float = 0.0387,  # RIND 점수 임계값 (~30% weighted)
+        # RIND 논문식 단일 파라미터
+        rind_threshold: float = 0.0387,  # θ: RIND 임계값 (~30% weighted)
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
         # GPU 제어 파라미터
         gpu_memory_fraction: float = 1.0,
@@ -37,15 +36,14 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         self.gpu_memory_fraction = gpu_memory_fraction
         self.use_fp16 = use_fp16
 
-        # RIND 기반 Adaptive Retrieval 전략 초기화
-        print("Initializing RIND-based Adaptive Retrieval Strategy...")
+        # RIND 기반 Adaptive Retrieval 전략 초기화 (논문식)
+        print("Initializing RIND-based Adaptive Retrieval Strategy (paper-style)...")
         self.adaptive_strategy = create_adaptive_retrieval_strategy(
             clip_model_name="openai/clip-vit-large-patch14-336",
             device=device,
-            min_token_weight=min_token_weight,
             rind_threshold=rind_threshold,
         )
-        print(f"RIND Strategy initialized! (threshold={rind_threshold:.6f})")
+        print(f"RIND Strategy initialized! (θ={rind_threshold:.6f}, SRIND=Hi×amax×si)")
 
         # CLIP Tokenizer 초기화 (한번만, offset mapping 지원)
         print("Loading CLIP tokenizer for token mapping...")

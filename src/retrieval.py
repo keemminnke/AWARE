@@ -145,7 +145,12 @@ class CLIPRetriever(BaseRetriever):
             1. Compute the base EOS embedding (standard CLIP behaviour).
             2. Aggregate token embeddings with the provided weights / indices.
             3. Blend the base embedding with the weighted residual.
+        
+        Args:
+            boost_factor: 가중치 배율 (최대 3.0으로 캡핑됨)
         """
+        # boost_factor 캡 적용 (과도한 가중치 방지)
+        boost_factor = min(boost_factor, 3.0)
         inputs = self.tokenizer(
             text,
             return_tensors="pt",
@@ -191,19 +196,22 @@ class CLIPRetriever(BaseRetriever):
             
         base_emb = F.normalize(base_emb, dim=0)
 
-        # Prepare weights
+        # Prepare weights (비선택 토큰은 0으로 설정하여 중요 토큰만 강조)
         if token_weights is not None:
             weights = torch.tensor(token_weights, dtype=torch.float32, device=self.device)
             if weights.numel() < valid_len:
-                pad = torch.ones(valid_len - weights.numel(), dtype=torch.float32, device=self.device)
+                # 비선택 토큰은 0으로 패딩 (1이 아님!)
+                pad = torch.zeros(valid_len - weights.numel(), dtype=torch.float32, device=self.device)
                 weights = torch.cat([weights, pad], dim=0)
             weights = weights[:valid_len]
         else:
-            weights = torch.ones(valid_len, dtype=torch.float32, device=self.device)
+            # 기본값을 0으로 시작 (선택된 토큰만 boost_factor 적용)
+            weights = torch.zeros(valid_len, dtype=torch.float32, device=self.device)
             for idx in important_token_indices or []:
                 if 0 <= idx < valid_len:
                     weights[idx] = boost_factor
-
+        
+        # 가중치 합이 0이면 base embedding 반환
         weight_sum = weights.sum()
         if weight_sum <= 1e-6:
             return base_emb.unsqueeze(0).detach().cpu().numpy().astype(np.float32)

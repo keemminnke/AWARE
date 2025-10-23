@@ -202,7 +202,6 @@ def test_adaptive_search(args, split_image_paths=None):
     print(f"\n[1] 시스템 초기화...")
     system = AdaptiveRetrievalSystem(
         data_path=args.data_path,
-        min_token_weight=args.min_token_weight,
         rind_threshold=args.rind_threshold,
         gpu_memory_fraction=args.gpu_memory_fraction,
         use_fp16=args.use_fp16,
@@ -680,7 +679,6 @@ def test_adaptive_search(args, split_image_paths=None):
                 'rind_threshold': args.rind_threshold,
                 'boost_factor': args.boost_factor,
                 'blend_alpha': args.blend_alpha,
-                'min_token_weight': args.min_token_weight,
             },
             'queries': query_logs
         }
@@ -774,18 +772,12 @@ def main():
         help="FP16 (Mixed Precision) 사용 - 메모리 50%% 절감, 약간의 정확도 손실",
     )
 
-    # RIND 기반 Adaptive Retrieval 파라미터
-    parser.add_argument(
-        "--min_token_weight",
-        type=float,
-        default=0.05,
-        help="최소 RIND 점수 - 이 값 이상인 모든 토큰에 가중치 적용 (default: 0.05)",
-    )
+    # RIND 논문식 단일 파라미터
     parser.add_argument(
         "--rind_threshold",
         type=float,
         default=0.0387,
-        help="RIND 전략 결정 임계값 - max RIND 점수가 이 값 이상이면 weighted 전략 (default: 0.0387, ~30%% weighted)",
+        help="θ (RIND 임계값) - 전략 결정 + 토큰 선택에 사용 (default: 0.0387, ~30%% weighted)",
     )
     parser.add_argument(
         "--boost_factor",
