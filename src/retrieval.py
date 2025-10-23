@@ -347,6 +347,9 @@ class RetrievalSystem:
         )
         self.image_paths: Dict[str, Dict[int | str, List[str]]] = defaultdict(dict)
         self.faiss_indices: Dict[str, faiss.Index] = {}
+        
+        # Per-dataset 서브 인덱스 캐시 (키: retriever_name + dataset_name + split_hash)
+        self._dataset_index_cache: Dict[str, Tuple[faiss.Index, List[int], List[str]]] = {}
 
     def load_data(self) -> List[Dict]:
         """Load the image-caption dataset"""
@@ -610,25 +613,41 @@ class RetrievalSystem:
 
         # Build candidate list by dataset and/or split filter
         if dataset_name or split_image_paths is not None:
-            candidate_idx = []
-            for i, path in enumerate(all_paths):
-                if dataset_name and dataset_name not in path:
-                    continue
-                if split_image_paths is not None and path not in split_image_paths:
-                    continue
-                candidate_idx.append(i)
+            # 캐시 키 생성
+            split_hash = ""
+            if split_image_paths is not None:
+                split_hash = f"_split_{hash(frozenset(split_image_paths))}"
+            cache_key = f"{retriever_name}_{dataset_name or 'all'}{split_hash}"
+            
+            # 캐시 확인
+            if cache_key in self._dataset_index_cache:
+                index, candidate_idx, candidate_paths = self._dataset_index_cache[cache_key]
+            else:
+                # 캐시 미스: 새로운 인덱스 생성
+                candidate_idx = []
+                for i, path in enumerate(all_paths):
+                    if dataset_name and dataset_name not in path:
+                        continue
+                    if split_image_paths is not None and path not in split_image_paths:
+                        continue
+                    candidate_idx.append(i)
 
-            if not candidate_idx:
-                return [], np.array([])
+                if not candidate_idx:
+                    return [], np.array([])
 
-            candidate_embs = self.image_embeddings[retriever_name]["global"][candidate_idx]
-            dimension = candidate_embs.shape[1]
-            index = faiss.IndexFlatIP(dimension)
-            faiss.normalize_L2(candidate_embs)
-            index.add(candidate_embs)
+                candidate_embs = self.image_embeddings[retriever_name]["global"][candidate_idx]
+                candidate_paths = [all_paths[i] for i in candidate_idx]
+                
+                dimension = candidate_embs.shape[1]
+                index = faiss.IndexFlatIP(dimension)
+                faiss.normalize_L2(candidate_embs)
+                index.add(candidate_embs)
+                
+                # 캐시에 저장
+                self._dataset_index_cache[cache_key] = (index, candidate_idx, candidate_paths)
 
             scores, indices = index.search(query_emb, k)
-            retrieved_paths = [all_paths[candidate_idx[i]] for i in indices[0]]
+            retrieved_paths = [candidate_paths[i] for i in indices[0]]
             return retrieved_paths, scores[0]
         else:
             # Global search
@@ -645,7 +664,7 @@ class RetrievalSystem:
         k: int = 5,
         split_image_paths: Optional[Set[str]] = None,
     ) -> Tuple[List[str], np.ndarray]:
-        """Search only among images belonging to a specific dataset (and optional split) by building a temporary index of candidates."""
+        """Search only among images belonging to a specific dataset (and optional split) by building/caching a sub-index."""
         if (
             retriever_name not in self.faiss_indices
             or self.faiss_indices[retriever_name] is None
@@ -659,26 +678,43 @@ class RetrievalSystem:
 
         all_paths = self.image_paths[retriever_name]["global"]
 
-        candidate_idx = []
-        for i, path in enumerate(all_paths):
-            if dataset_name not in path:
-                continue
-            if split_image_paths is not None and path not in split_image_paths:
-                continue
-            candidate_idx.append(i)
-        if not candidate_idx:
-            return [], np.array([])
+        # 캐시 키 생성 (dataset_name + split 해시)
+        split_hash = ""
+        if split_image_paths is not None:
+            # split_image_paths의 해시를 캐시 키로 사용
+            split_hash = f"_split_{hash(frozenset(split_image_paths))}"
+        cache_key = f"{retriever_name}_{dataset_name}{split_hash}"
+        
+        # 캐시 확인
+        if cache_key in self._dataset_index_cache:
+            index, candidate_idx, candidate_paths = self._dataset_index_cache[cache_key]
+        else:
+            # 캐시 미스: 새로운 인덱스 생성
+            candidate_idx = []
+            for i, path in enumerate(all_paths):
+                if dataset_name not in path:
+                    continue
+                if split_image_paths is not None and path not in split_image_paths:
+                    continue
+                candidate_idx.append(i)
+            
+            if not candidate_idx:
+                return [], np.array([])
 
-        candidate_embs = self.image_embeddings[retriever_name]["global"][candidate_idx]
+            candidate_embs = self.image_embeddings[retriever_name]["global"][candidate_idx]
+            candidate_paths = [all_paths[i] for i in candidate_idx]
 
-        dimension = candidate_embs.shape[1]
-        index = faiss.IndexFlatIP(dimension)
-        faiss.normalize_L2(candidate_embs)
-        index.add(candidate_embs)
+            dimension = candidate_embs.shape[1]
+            index = faiss.IndexFlatIP(dimension)
+            faiss.normalize_L2(candidate_embs)
+            index.add(candidate_embs)
+            
+            # 캐시에 저장
+            self._dataset_index_cache[cache_key] = (index, candidate_idx, candidate_paths)
 
         scores, indices = index.search(query_emb, k)
 
-        retrieved_paths = [all_paths[candidate_idx[i]] for i in indices[0]]
+        retrieved_paths = [candidate_paths[i] for i in indices[0]]
         retrieved_scores = np.array([scores[0][i] for i in range(len(indices[0]))])
 
         return retrieved_paths, retrieved_scores

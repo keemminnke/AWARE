@@ -22,7 +22,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         data_path: str = "data",
         # RIND 기반 Adaptive Retrieval 파라미터
         min_token_weight: float = 0.05,
-        rind_threshold: float = 0.015,  # RIND 점수 임계값
+        rind_threshold: float = 0.0387,  # RIND 점수 임계값 (~30% weighted)
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
         # GPU 제어 파라미터
         gpu_memory_fraction: float = 1.0,
@@ -213,21 +213,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         # spaCy 토큰 → CLIP 토큰 인덱스 매핑 (character offset 기반)
         important_token_indices = []
         
-        for token_text, weight, pos in key_tokens:
-            # spaCy에서 해당 토큰 찾기
-            spacy_token = None
-            for t in doc:
-                if t.text == token_text:
-                    spacy_token = t
-                    break
-            
-            if spacy_token is None:
-                continue
-            
-            # character offset 범위
-            spacy_start = spacy_token.idx
-            spacy_end = spacy_token.idx + len(spacy_token.text)
-            
+        for token_text, weight, pos, spacy_idx, (spacy_start, spacy_end) in key_tokens:
+            # key_tokens에 이미 spaCy 인덱스와 char offset이 포함됨
             # CLIP 토큰과 매칭 (offset 기반)
             for clip_idx, (clip_start, clip_end) in enumerate(clip_offsets):
                 # offset이 (0, 0)인 경우는 special token (SOS/EOS/PAD)
@@ -339,11 +326,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             return results
         
         # Weighted 쿼리 사용 시: 전략 분석 후 그룹화하여 처리
-        # 1. 모든 쿼리 분석 (빠름)
-        analyses = []
-        for question in questions:
-            analysis = self.adaptive_strategy.process_query(question, verbose=False)
-            analyses.append(analysis)
+        # 1. 모든 쿼리 배치 분석 (최적화)
+        analyses = self.adaptive_strategy.process_queries_batch(questions, verbose=False)
         
         # 2. Global vs Weighted 그룹화
         global_queries = []
@@ -417,19 +401,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                 important_token_indices = []
                 key_tokens = analysis["key_tokens"]
                 
-                for token_text, weight, pos in key_tokens:
-                    spacy_token = None
-                    for t in doc:
-                        if t.text == token_text:
-                            spacy_token = t
-                            break
-                    
-                    if spacy_token is None:
-                        continue
-                    
-                    spacy_start = spacy_token.idx
-                    spacy_end = spacy_token.idx + len(spacy_token.text)
-                    
+                for token_text, weight, pos, spacy_idx, (spacy_start, spacy_end) in key_tokens:
+                    # key_tokens에 이미 spaCy 인덱스와 char offset이 포함됨
                     # CLIP 토큰과 매칭 (offset 기반)
                     for clip_idx, (clip_start, clip_end) in enumerate(clip_offsets):
                         if clip_start == 0 and clip_end == 0:

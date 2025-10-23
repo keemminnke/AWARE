@@ -17,13 +17,11 @@ from src.metrics import RetrievalEvaluator
 
 DATASET_ALIASES = {
     "mscoco": "mscoco2014_karpathy",
-    "mscoco2014": "mscoco2014_karpathy",
     "flickr": "flickr_1k_test",
-    "flickr30k": "flickr_1k_test",
 }
 
 DATASET_DISPLAY = {
-    "mscoco2014_karpathy": "MSCOCO Karpathy",
+    "mscoco2014_karpathy": "MSCOCO Karpathy Test",
     "flickr_1k_test": "Flickr 1K Test",
 }
 
@@ -31,6 +29,12 @@ DATASET_DISPLAY = {
 DATASET_TO_PATH_FILTER = {
     "mscoco2014_karpathy": "mscoco2014",
     "flickr_1k_test": "flickr_1k",
+}
+
+# 데이터셋별 자동 split 매핑
+DATASET_AUTO_SPLIT = {
+    "mscoco2014_karpathy": "test",
+    "flickr_1k_test": None,  # flickr는 이미 test only
 }
 
 
@@ -66,6 +70,7 @@ def process_batch(
     strategy_counts,
     use_progress_bar,
     split_image_paths=None,
+    query_logs=None,
 ):
     """배치 쿼리 처리 (GPU 효율성 향상)"""
     import os
@@ -118,6 +123,30 @@ def process_batch(
 
         # 전략 카운트
         strategy_counts[info["strategy"]] += 1
+        
+        # 쿼리별 로그 수집 (query_logs가 제공된 경우)
+        if query_logs is not None:
+            log_entry = {
+                'query_idx': batch_start + i,
+                'img_id': idx,
+                'question': question,
+                'gt_image': query_data["img_path"],
+                'dataset': query_data.get('dataset', ''),
+                'strategy': info["strategy"],
+                'max_rind_score': info.get('max_rind_score', 0.0),
+                'mean_rind_score': info.get('mean_rind_score', 0.0),
+                'rind_threshold': info.get('rind_threshold', 0.0),
+                'key_tokens': str([t[0] for t in info.get('key_tokens', [])]) if info.get('key_tokens') else '',
+                'gt_rank': gt_rank if gt_rank > 0 else -1,
+                'recall@1': metrics['recall@1'],
+                'recall@5': metrics['recall@5'],
+                'recall@10': metrics['recall@10'],
+                'ndcg@10': metrics['ndcg@10'],
+                'mrr': mrr_scores[-1],
+                'top_1_image': paths[0] if len(paths) > 0 else '',
+                'top_1_score': float(scores[0]) if len(scores) > 0 else 0.0,
+            }
+            query_logs.append(log_entry)
 
         # 상세 출력 (비진행바 모드)
         if not use_progress_bar:
@@ -210,32 +239,34 @@ def test_adaptive_search(args, split_image_paths=None):
             print(f"사용 가능한 데이터셋: {available}")
             sys.exit(1)
     
-    # Split 필터링 (MSCOCO Karpathy)
+    # Split 필터링 (데이터셋별 자동 적용)
     split_image_paths = None
-    if args.split:
+    auto_split = DATASET_AUTO_SPLIT.get(args.dataset) if args.dataset else None
+    
+    if auto_split:
         # 먼저 검색 범위용 이미지 경로 목록을 전체 데이터에서 생성
         all_data = system.load_data()
         split_image_paths = set()
         for entry in all_data:
-            if entry.get("split", "").lower() == args.split.lower():
+            if entry.get("split", "").lower() == auto_split.lower():
                 split_image_paths.add(entry["img_path"])
         
         print(
-            f"  → Split '{args.split}' 검색 범위: {len(split_image_paths):,}개 이미지"
+            f"  → '{auto_split}' split 검색 범위: {len(split_image_paths):,}개 이미지"
         )
         
         # 그 다음 쿼리 필터링
         original_count = len(queries)
         queries = [
-            q for q in queries if q.get("split", "").lower() == args.split.lower()
+            q for q in queries if q.get("split", "").lower() == auto_split.lower()
         ]
         print(
-            f"  → Split '{args.split}' 쿼리: {len(queries):,}개"
+            f"  → '{auto_split}' split 쿼리: {len(queries):,}개"
         )
         
         if len(queries) == 0:
             print(
-                f"\n오류: Split '{args.split}'에 해당하는 쿼리가 없습니다."
+                f"\n오류: '{auto_split}' split에 해당하는 쿼리가 없습니다."
             )
             sys.exit(1)
 
@@ -278,8 +309,8 @@ def test_adaptive_search(args, split_image_paths=None):
     print(f"테스트 시작: {len(test_queries):,}개 쿼리")
     if args.dataset:
         dataset_info = display_dataset(args.dataset)
-        if args.split:
-            dataset_info += f" ({args.split} split)"
+        if auto_split:
+            dataset_info += f" ({auto_split} split)"
         print(f"데이터셋: {dataset_info}")
 
     # max_queries 처리: -1이면 전체, 그 외에는 해당 개수만큼
@@ -299,6 +330,9 @@ def test_adaptive_search(args, split_image_paths=None):
     all_metrics = []
     mrr_scores = []
     strategy_counts = {"global": 0, "weighted": 0}
+    
+    # 쿼리별 로그 수집 (adaptive 모드에서만)
+    query_logs = [] if args.use_adaptive else None
 
     # 배치 처리 모드 (batch_size > 1)
     if args.batch_size > 1:
@@ -329,6 +363,7 @@ def test_adaptive_search(args, split_image_paths=None):
                 strategy_counts,
                 use_progress_bar,
                 split_image_paths,
+                query_logs,
             )
 
             latencies.append(batch_latency)
@@ -451,7 +486,7 @@ def test_adaptive_search(args, split_image_paths=None):
                             f"  - Max RIND Score: {info['max_rind_score']:.6f}"
                         )
                         print(
-                            f"  - Threshold: {info.get('rind_threshold', 0.015):.6f}"
+                            f"  - Threshold: {info.get('rind_threshold', 0.0387):.6f}"
                         )
 
                 if info["strategy"] == "weighted":
@@ -615,6 +650,44 @@ def test_adaptive_search(args, split_image_paths=None):
 
         print("=" * 80)
 
+    # 쿼리별 로그 저장 (adaptive 모드에서만)
+    if query_logs:
+        import json
+        import csv
+        from datetime import datetime
+        
+        # 타임스탬프 생성
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        dataset_suffix = f"_{args.dataset}" if args.dataset else ""
+        
+        # CSV 저장
+        csv_path = f"query_logs{dataset_suffix}_{timestamp}.csv"
+        with open(csv_path, 'w', newline='', encoding='utf-8') as f:
+            if query_logs:
+                writer = csv.DictWriter(f, fieldnames=query_logs[0].keys())
+                writer.writeheader()
+                writer.writerows(query_logs)
+        print(f"\n✓ 쿼리별 로그 저장: {csv_path}")
+        
+        # JSON 저장 (더 풍부한 메타데이터 포함)
+        json_path = f"query_logs{dataset_suffix}_{timestamp}.json"
+        log_data = {
+            'metadata': {
+                'timestamp': timestamp,
+                'dataset': args.dataset,
+                'total_queries': len(query_logs),
+                'use_adaptive': args.use_adaptive,
+                'rind_threshold': args.rind_threshold,
+                'boost_factor': args.boost_factor,
+                'blend_alpha': args.blend_alpha,
+                'min_token_weight': args.min_token_weight,
+            },
+            'queries': query_logs
+        }
+        with open(json_path, 'w', encoding='utf-8') as f:
+            json.dump(log_data, f, indent=2, ensure_ascii=False)
+        print(f"✓ 쿼리별 로그 저장 (JSON): {json_path}")
+
     if args.use_adaptive:
         system.print_stats()
     else:
@@ -631,29 +704,23 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 예제:
-  # 일반 global search (10개만)
-  python3 main.py --dataset mscoco --max_queries 10
+  # MSCOCO Test Split - Baseline (100개)
+  python3 main.py --dataset mscoco --max_queries 100
  
-  # MSCOCO 2014 전체 데이터셋 테스트
-  python3 main.py --dataset mscoco2014 --max_queries -1
+  # MSCOCO Test Split - Adaptive (전체)
+  python3 main.py --dataset mscoco --use_adaptive --max_queries -1
  
-  # Flickr30K 전체 데이터셋 Weighted Adaptive 모드
-  python3 main.py --use_adaptive --dataset flickr30k --max_queries -1
+  # Flickr 1K Test - Baseline (100개)
+  python3 main.py --dataset flickr --max_queries 100
  
-  # Weighted Adaptive retrieval 사용 (10개)
-  python3 main.py --use_adaptive --dataset mscoco2014 --max_queries 10
+  # Flickr 1K Test - Adaptive (전체)
+  python3 main.py --dataset flickr --use_adaptive --max_queries -1
   
-  # Boost factor 조정 (중요 토큰을 3배 강조)
-  python3 main.py --use_adaptive --boost_factor 3.0 --max_queries 10
+  # Boost factor 조정 (중요 토큰 강조 배율)
+  python3 main.py --dataset mscoco --use_adaptive --boost_factor 3.0
   
-  # 특정 쿼리 인덱스만 테스트
-  python3 main.py --query_indices 0,10,100,1000
-  
-  # Top-10 결과, 상세 출력
-  python3 main.py --use_adaptive --top_k 10 --verbose
-  
-  # 중요 토큰 필터링 조정 (더 많은 토큰 선택)
-  python3 main.py --use_adaptive --min_token_weight 0.03 --top_k_tokens 5
+  # 블렌딩 비율 조정 (EOS vs Weighted)
+  python3 main.py --dataset mscoco --use_adaptive --blend_alpha 0.5
         """,
     )
 
@@ -661,15 +728,9 @@ def main():
     parser.add_argument(
         "--dataset",
         type=str,
-        choices=["mscoco", "mscoco2014", "flickr", "flickr30k"],
+        choices=["mscoco", "flickr"],
         default=None,
-        help="테스트할 데이터셋 선택 (mscoco|mscoco2014|flickr|flickr30k, 미지정시 전체)",
-    )
-    parser.add_argument(
-        "--split",
-        type=str,
-        default=None,
-        help="데이터 split 선택 (train|val|test|restval, MSCOCO Karpathy용)",
+        help="테스트할 데이터셋 선택 (mscoco: MSCOCO Test Split, flickr: Flickr 1K Test)",
     )
     parser.add_argument(
         "--query_indices",
@@ -723,20 +784,20 @@ def main():
     parser.add_argument(
         "--rind_threshold",
         type=float,
-        default=0.015,
-        help="RIND 전략 결정 임계값 - max RIND 점수가 이 값 이상이면 weighted 전략 (default: 0.015)",
+        default=0.0387,
+        help="RIND 전략 결정 임계값 - max RIND 점수가 이 값 이상이면 weighted 전략 (default: 0.0387, ~30%% weighted)",
     )
     parser.add_argument(
         "--boost_factor",
         type=float,
-        default=2.0,
-        help="중요 토큰 가중치 배율 - 중요 토큰을 몇 배 강조할지 (default: 2.0, 1.0=균등)",
+        default=1.5,
+        help="중요 토큰 가중치 배율 - 중요 토큰을 몇 배 강조할지 (default: 1.5, 튜닝됨)",
     )
     parser.add_argument(
         "--blend_alpha",
         type=float,
-        default=0.3,
-        help="EOS-weighted 임베딩 블렌딩 비율 - 0=EOS만, 1=weighted만 (default: 0.3)",
+        default=0.2,
+        help="EOS-weighted 임베딩 블렌딩 비율 - 0=EOS만, 1=weighted만 (default: 0.2, 튜닝됨)",
     )
 
     # 데이터 경로

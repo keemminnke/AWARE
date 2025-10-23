@@ -280,7 +280,7 @@ class AdaptiveRetrievalStrategy:
         # 가중치 적용 파라미터
         min_token_weight: float = 0.05,  # 최소 RIND 점수 (이 값 이상인 모든 토큰에 가중치 적용)
         # RIND 전략 결정 파라미터
-        rind_threshold: float = 0.015,  # RIND 점수 임계값 (이 값 이상이면 weighted 전략)
+        rind_threshold: float = 0.0387,  # RIND 점수 임계값 (이 값 이상이면 weighted 전략, ~30% weighted)
     ):
         self.analyzer = attention_analyzer
         self.min_token_weight = min_token_weight
@@ -351,12 +351,13 @@ class AdaptiveRetrievalStrategy:
         self,
         text: str,
         doc: Optional[spacy.tokens.Doc] = None
-    ) -> List[Tuple[str, float, str]]:
+    ) -> List[Tuple[str, float, str, int, Tuple[int, int]]]:
         """
-        RIND 점수가 높은 중요 토큰 추출
+        RIND 점수가 높은 중요 토큰 추출 (spaCy 인덱스 및 char offset 포함)
         
         Returns:
-            [(token_text, rind_score, pos_tag), ...] sorted by RIND score (descending)
+            [(token_text, rind_score, pos_tag, spacy_idx, (char_start, char_end)), ...] 
+            sorted by RIND score (descending)
         """
         if doc is None:
             doc = self.analyzer.nlp(text)
@@ -368,10 +369,14 @@ class AdaptiveRetrievalStrategy:
         key_tokens = []
         for idx, score_info in token_scores.items():
             if score_info['rind_score'] >= self.min_token_weight:
+                # spaCy 토큰 인덱스와 char offset 추가
+                token = doc[idx]
                 key_tokens.append((
                     score_info['token_text'],
                     score_info['rind_score'],
-                    score_info['pos']
+                    score_info['pos'],
+                    idx,  # spaCy 토큰 인덱스
+                    (token.idx, token.idx + len(token.text))  # char offset (start, end)
                 ))
         
         # RIND 점수 내림차순 정렬
@@ -446,11 +451,11 @@ class AdaptiveRetrievalStrategy:
             
             if key_tokens:
                 print(f"\nKey Tokens ({len(key_tokens)}개, by RIND score):")
-                for token, rind_score, pos in key_tokens:
+                for token, rind_score, pos, spacy_idx, (char_start, char_end) in key_tokens:
                     # 해당 토큰의 상세 정보 찾기
                     for idx, score_info in token_scores.items():
-                        if score_info['token_text'] == token:
-                            print(f"  - {token:15s} | RIND={rind_score:.6f} | H={score_info['entropy']:.3f} × a={score_info['attention']:.3f} × s={score_info['semantic']:.0f} | {pos}")
+                        if score_info['token_text'] == token and idx == spacy_idx:
+                            print(f"  - {token:15s} | RIND={rind_score:.6f} | H={score_info['entropy']:.3f} × a={score_info['attention']:.3f} × s={score_info['semantic']:.0f} | {pos} | idx={spacy_idx} | chars=[{char_start}:{char_end}]")
                             break
             else:
                 print(f"\nKey Tokens: (없음)")
@@ -458,13 +463,66 @@ class AdaptiveRetrievalStrategy:
         
         return result
     
+    def process_queries_batch(
+        self,
+        texts: List[str],
+        verbose: bool = False
+    ) -> List[Dict]:
+        """
+        RIND 기반 쿼리 배치 분석 및 전략 결정
+        
+        Args:
+            texts: 쿼리 텍스트 리스트
+            verbose: 상세 출력 여부
+            
+        Returns:
+            각 쿼리의 분석 결과 리스트
+        """
+        results = []
+        
+        # SpaCy pipe를 사용해 배치로 토큰화
+        docs = list(self.analyzer.nlp.pipe(texts, batch_size=len(texts)))
+        
+        for text, doc in zip(texts, docs):
+            # RIND 점수 계산
+            token_scores = self.compute_rind_scores(text, doc)
+            
+            # 중요 토큰 추출 (RIND 점수 기반)
+            key_tokens = self.extract_key_tokens(text, doc)
+            
+            # RIND 점수로 전략 결정
+            rind_scores = [s['rind_score'] for s in token_scores.values() if s['rind_score'] > 0]
+            
+            if rind_scores:
+                max_rind_score = max(rind_scores)
+                mean_rind_score = np.mean(rind_scores)
+            else:
+                max_rind_score = 0.0
+                mean_rind_score = 0.0
+            
+            # 전략 결정: RIND 점수가 임계값을 넘으면 weighted
+            actual_strategy = "weighted" if max_rind_score >= self.rind_threshold else "global"
+            
+            result = {
+                'original_query': text,
+                'strategy': actual_strategy,
+                'reconstructed_query': text,
+                'key_tokens': key_tokens,
+                'max_rind_score': float(max_rind_score),
+                'mean_rind_score': float(mean_rind_score),
+                'rind_threshold': self.rind_threshold
+            }
+            
+            results.append(result)
+        
+        return results
 
 
 def create_adaptive_retrieval_strategy(
     clip_model_name: str = "openai/clip-vit-large-patch14-336",
     device: str = "cuda",
     min_token_weight: float = 0.05,
-    rind_threshold: float = 0.015,
+    rind_threshold: float = 0.0387,
 ) -> AdaptiveRetrievalStrategy:
     """
     RIND 기반 Adaptive Retrieval Strategy 인스턴스 생성
