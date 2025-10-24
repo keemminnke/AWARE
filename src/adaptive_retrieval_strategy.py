@@ -8,6 +8,12 @@ import torch
 import numpy as np
 from transformers import CLIPTextModel, CLIPTokenizerFast
 from typing import Dict, Tuple, List, Optional
+import sys
+import os
+
+# 구체성 점수 시스템 import
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from specificity_scores import SPECIFICITY_SCORES, get_specificity_score
 
 
 class CLIPAttentionAnalyzer:
@@ -314,11 +320,14 @@ class AdaptiveRetrievalStrategy:
         token_scores = {}
         
         for t in doc:
-            # Semantic contribution (si)
-            # 콘텐츠 토큰 + 전치사 (이미지에서 위치 정보 중요)
-            # Stopword 필터 제거 (CLIP attention이 이미 처리)
-            is_content = t.pos_ in ["NOUN", "VERB", "ADJ", "PROPN", "NUM", "ADP"]
-            si = 1.0 if is_content else 0.0
+            # Semantic contribution (si) - 구체성 점수 통합
+            # 콘텐츠 토큰만 (전치사 제거 - 너무 일반적이어서 방해됨)
+            is_content = t.pos_ in ["NOUN", "VERB", "ADJ", "PROPN", "NUM"]
+            base_si = 1.0 if is_content else 0.0
+            
+            # 구체성 점수 적용 (0.5 ~ 2.0)
+            specificity_multiplier = get_specificity_score(t.text, SPECIFICITY_SCORES)
+            si = base_si * specificity_multiplier
             
             # Attention weight (amax(i))
             # CLIP attention weight를 significance로 사용
@@ -328,7 +337,7 @@ class AdaptiveRetrievalStrategy:
             w = min(0.9999, max(0.0001, amax_i))  # 수치 안정성
             Hi = -(w * np.log(w) + (1-w) * np.log(1-w))
             
-            # RIND 종합 점수 (논문식: Hi × amax × si)
+            # RIND 종합 점수 (논문식: Hi × amax × si) - 구체성 점수 포함
             rind_score = Hi * amax_i * si
             
             token_scores[t.i] = {
@@ -336,6 +345,7 @@ class AdaptiveRetrievalStrategy:
                 'entropy': float(Hi),
                 'attention': float(amax_i),
                 'semantic': float(si),
+                'specificity': float(specificity_multiplier),
                 'token_text': t.text,
                 'pos': t.pos_
             }
@@ -468,7 +478,7 @@ class AdaptiveRetrievalStrategy:
                     # 해당 토큰의 상세 정보 찾기
                     for idx, score_info in token_scores.items():
                         if score_info['token_text'] == token and idx == spacy_idx:
-                            print(f"  - {token:15s} | RIND={rind_score:.6f} | H={score_info['entropy']:.3f} × a={score_info['attention']:.3f} × s={score_info['semantic']:.0f} | {pos} | idx={spacy_idx} | chars=[{char_start}:{char_end}]")
+                            print(f"  - {token:15s} | RIND={rind_score:.6f} | H={score_info['entropy']:.3f} × a={score_info['attention']:.3f} × s={score_info['semantic']:.2f} (spec={score_info['specificity']:.1f}) | {pos} | idx={spacy_idx} | chars=[{char_start}:{char_end}]")
                             break
             else:
                 print(f"\nKey Tokens: (없음)")
