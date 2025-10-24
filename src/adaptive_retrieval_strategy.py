@@ -315,10 +315,10 @@ class AdaptiveRetrievalStrategy:
         
         for t in doc:
             # Semantic contribution (si)
-            # 콘텐츠 토큰이고 stopword가 아니면 1, 아니면 0
-            is_content = t.pos_ in ["NOUN", "VERB", "ADJ", "PROPN", "NUM"]
-            is_not_stopword = t.text.lower() not in STOP_WORDS
-            si = 1.0 if (is_content and is_not_stopword) else 0.0
+            # 콘텐츠 토큰 + 전치사 (이미지에서 위치 정보 중요)
+            # Stopword 필터 제거 (CLIP attention이 이미 처리)
+            is_content = t.pos_ in ["NOUN", "VERB", "ADJ", "PROPN", "NUM", "ADP"]
+            si = 1.0 if is_content else 0.0
             
             # Attention weight (amax(i))
             # CLIP attention weight를 significance로 사용
