@@ -11,9 +11,10 @@ from typing import Dict, Tuple, List, Optional
 import sys
 import os
 
-# 구체성 점수 시스템 import
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from specificity_scores import SPECIFICITY_SCORES, get_specificity_score
+# 구체성 점수 시스템 import (Brysbaert Concreteness Dataset 기반)
+parent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, parent_dir)
+from specificity_scores_auto_b import get_specificity_score
 
 
 class CLIPAttentionAnalyzer:
@@ -284,7 +285,7 @@ class AdaptiveRetrievalStrategy:
         self,
         attention_analyzer: CLIPAttentionAnalyzer,
         # RIND 논문식 단일 파라미터
-        rind_threshold: float = 0.0387,  # θ: RIND 임계값 (전략 결정 + 토큰 선택)
+        rind_threshold: float = 0.045,  # θ: RIND 임계값 (전략 결정 + 토큰 선택) - Option B + Fine-tuned
         max_key_tokens: int = 5,  # 최대 키워드 개수 (실용적 안전장치)
     ):
         self.analyzer = attention_analyzer
@@ -325,8 +326,8 @@ class AdaptiveRetrievalStrategy:
             is_content = t.pos_ in ["NOUN", "VERB", "ADJ", "PROPN", "NUM"]
             base_si = 1.0 if is_content else 0.0
             
-            # 구체성 점수 적용 (0.5 ~ 2.0)
-            specificity_multiplier = get_specificity_score(t.text, SPECIFICITY_SCORES)
+            # 구체성 점수 적용 (0.5 ~ 2.0, Concreteness Dataset 기반)
+            specificity_multiplier = get_specificity_score(t.text)
             si = base_si * specificity_multiplier
             
             # Attention weight (amax(i))
@@ -557,7 +558,7 @@ class AdaptiveRetrievalStrategy:
 def create_adaptive_retrieval_strategy(
     clip_model_name: str = "openai/clip-vit-large-patch14-336",
     device: str = "cuda",
-    rind_threshold: float = 0.0387,
+    rind_threshold: float = 0.005,
     max_key_tokens: int = 5,
 ) -> AdaptiveRetrievalStrategy:
     """

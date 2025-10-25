@@ -776,8 +776,8 @@ def main():
     parser.add_argument(
         "--rind_threshold",
         type=float,
-        default=0.0387,
-        help="θ (RIND 임계값) - 전략 결정 + 토큰 선택에 사용 (default: 0.0387, ~30%% weighted)",
+        default=0.045,
+        help="θ (RIND 임계값) - 전략 결정 + 토큰 선택에 사용 (default: 0.045, Fine-tuned with Option B)",
     )
     parser.add_argument(
         "--boost_factor",
