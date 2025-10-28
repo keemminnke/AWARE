@@ -37,6 +37,20 @@ DATASET_AUTO_SPLIT = {
     "flickr_1k_test": None,  # flickr는 이미 test only
 }
 
+# 데이터셋별 최적 하이퍼파라미터 (Sequential Tuning 결과)
+DATASET_OPTIMAL_PARAMS = {
+    "mscoco2014_karpathy": {
+        "rind_threshold": 0.03,
+        "boost_factor": 1.0,
+        "blend_alpha": 0.2,
+    },
+    "flickr_1k_test": {
+        "rind_threshold": 0.04,
+        "boost_factor": 1.0,
+        "blend_alpha": 0.3,
+    },
+}
+
 
 def canonical_dataset_name(name: Optional[str]) -> Optional[str]:
     if not name:
@@ -84,15 +98,23 @@ def process_batch(
     # 배치 검색 수행
     start_time = time.time()
     # 경로 필터링용 데이터셋 이름 변환
-    path_filter = DATASET_TO_PATH_FILTER.get(args.dataset, args.dataset) if args.dataset else None
+    path_filter = (
+        DATASET_TO_PATH_FILTER.get(args.dataset, args.dataset) if args.dataset else None
+    )
+
+    # search_mode에 따라 retriever 선택
+    retriever_name = "CLIP" if args.search_mode in ["clip", "clip_blip"] else "BLIP"
+
     batch_results = system.adaptive_search_batch_gpu(
-        retriever_name="CLIP",
+        retriever_name=retriever_name,
         questions=batch_questions,
         query_indices=batch_indices,
         k=search_k,
         verbose=False,
         dataset_name=path_filter,
         use_weighted_query=args.use_adaptive,
+        use_rerank=args.use_rerank,
+        search_mode=args.search_mode,
         boost_factor=args.boost_factor,
         blend_alpha=args.blend_alpha,
         batch_size=args.batch_size,
@@ -123,28 +145,32 @@ def process_batch(
 
         # 전략 카운트
         strategy_counts[info["strategy"]] += 1
-        
+
         # 쿼리별 로그 수집 (query_logs가 제공된 경우)
         if query_logs is not None:
             log_entry = {
-                'query_idx': batch_start + i,
-                'img_id': idx,
-                'question': question,
-                'gt_image': query_data["img_path"],
-                'dataset': query_data.get('dataset', ''),
-                'strategy': info["strategy"],
-                'max_rind_score': info.get('max_rind_score', 0.0),
-                'mean_rind_score': info.get('mean_rind_score', 0.0),
-                'rind_threshold': info.get('rind_threshold', 0.0),
-                'key_tokens': str([t[0] for t in info.get('key_tokens', [])]) if info.get('key_tokens') else '',
-                'gt_rank': gt_rank if gt_rank > 0 else -1,
-                'recall@1': metrics['recall@1'],
-                'recall@5': metrics['recall@5'],
-                'recall@10': metrics['recall@10'],
-                'ndcg@10': metrics['ndcg@10'],
-                'mrr': mrr_scores[-1],
-                'top_1_image': paths[0] if len(paths) > 0 else '',
-                'top_1_score': float(scores[0]) if len(scores) > 0 else 0.0,
+                "query_idx": batch_start + i,
+                "img_id": idx,
+                "question": question,
+                "gt_image": query_data["img_path"],
+                "dataset": query_data.get("dataset", ""),
+                "strategy": info["strategy"],
+                "max_rind_score": info.get("max_rind_score", 0.0),
+                "mean_rind_score": info.get("mean_rind_score", 0.0),
+                "rind_threshold": info.get("rind_threshold", 0.0),
+                "key_tokens": (
+                    str([t[0] for t in info.get("key_tokens", [])])
+                    if info.get("key_tokens")
+                    else ""
+                ),
+                "gt_rank": gt_rank if gt_rank > 0 else -1,
+                "recall@1": metrics["recall@1"],
+                "recall@5": metrics["recall@5"],
+                "recall@10": metrics["recall@10"],
+                "ndcg@10": metrics["ndcg@10"],
+                "mrr": mrr_scores[-1],
+                "top_1_image": paths[0] if len(paths) > 0 else "",
+                "top_1_score": float(scores[0]) if len(scores) > 0 else 0.0,
             }
             query_logs.append(log_entry)
 
@@ -189,10 +215,19 @@ def test_adaptive_search(args, split_image_paths=None):
     """Adaptive search 테스트"""
 
     print("\n" + "=" * 80)
+
+    # Search mode 출력
+    mode_names = {
+        "clip": "CLIP Baseline",
+        "blip": "BLIP Baseline",
+        "clip_blip": "CLIP + BLIP Re-ranking"
+    }
+    mode_name = mode_names.get(args.search_mode, args.search_mode)
+
     if args.use_adaptive:
-        print("Weighted Adaptive Retrieval System - Test (가중치 기반 검색)")
+        print(f"Adaptive Retrieval System - {mode_name}")
     else:
-        print("Standard Retrieval System - Test (일반 Global Search)")
+        print(f"Standard Retrieval System - {mode_name}")
 
     if args.batch_size > 1:
         print(f"🚀 GPU 배치 모드: batch_size={args.batch_size}")
@@ -237,11 +272,11 @@ def test_adaptive_search(args, split_image_paths=None):
             available = ", ".join(display_dataset(name) for name in DATASET_DISPLAY)
             print(f"사용 가능한 데이터셋: {available}")
             sys.exit(1)
-    
+
     # Split 필터링 (데이터셋별 자동 적용)
     split_image_paths = None
     auto_split = DATASET_AUTO_SPLIT.get(args.dataset) if args.dataset else None
-    
+
     if auto_split:
         # 먼저 검색 범위용 이미지 경로 목록을 전체 데이터에서 생성
         all_data = system.load_data()
@@ -249,24 +284,20 @@ def test_adaptive_search(args, split_image_paths=None):
         for entry in all_data:
             if entry.get("split", "").lower() == auto_split.lower():
                 split_image_paths.add(entry["img_path"])
-        
+
         print(
             f"  → '{auto_split}' split 검색 범위: {len(split_image_paths):,}개 이미지"
         )
-        
+
         # 그 다음 쿼리 필터링
         original_count = len(queries)
         queries = [
             q for q in queries if q.get("split", "").lower() == auto_split.lower()
         ]
-        print(
-            f"  → '{auto_split}' split 쿼리: {len(queries):,}개"
-        )
-        
+        print(f"  → '{auto_split}' split 쿼리: {len(queries):,}개")
+
         if len(queries) == 0:
-            print(
-                f"\n오류: '{auto_split}' split에 해당하는 쿼리가 없습니다."
-            )
+            print(f"\n오류: '{auto_split}' split에 해당하는 쿼리가 없습니다.")
             sys.exit(1)
 
     # Retriever 초기화
@@ -328,8 +359,8 @@ def test_adaptive_search(args, split_image_paths=None):
     evaluator = RetrievalEvaluator()
     all_metrics = []
     mrr_scores = []
-    strategy_counts = {"global": 0, "weighted": 0}
-    
+    strategy_counts = {"global": 0, "weighted": 0, "blip_global": 0}
+
     # 쿼리별 로그 수집 (adaptive 모드에서만)
     query_logs = [] if args.use_adaptive else None
 
@@ -452,7 +483,11 @@ def test_adaptive_search(args, split_image_paths=None):
             # Adaptive search 수행 (평가를 위해 최소 30개 검색)
             search_k = max(args.top_k, 30)
             # 경로 필터링용 데이터셋 이름 변환
-            path_filter = DATASET_TO_PATH_FILTER.get(args.dataset, args.dataset) if args.dataset else None
+            path_filter = (
+                DATASET_TO_PATH_FILTER.get(args.dataset, args.dataset)
+                if args.dataset
+                else None
+            )
             paths, scores, info = system.adaptive_search(
                 retriever_name="CLIP",
                 question=question,
@@ -481,16 +516,14 @@ def test_adaptive_search(args, split_image_paths=None):
                 if not args.verbose and info.get("adaptive_enabled", True):
                     if info.get("max_rind_score") is not None:
                         print(f"RIND 분석:")
-                        print(
-                            f"  - Max RIND Score: {info['max_rind_score']:.6f}"
-                        )
+                        print(f"  - Max RIND Score: {info['max_rind_score']:.6f}")
                         print(
                             f"  - Threshold: {info.get('rind_threshold', 0.0387):.6f}"
                         )
 
                 if info["strategy"] == "weighted":
                     print(f"원문 쿼리 유지: '{info['original_query']}'")
-                    if info.get('important_token_indices'):
+                    if info.get("important_token_indices"):
                         print(f"강조된 토큰 인덱스: {info['important_token_indices']}")
                         print(f"Boost Factor: {info['boost_factor']}")
 
@@ -615,7 +648,9 @@ def test_adaptive_search(args, split_image_paths=None):
         if latencies:
             avg_latency = sum(latencies) / len(latencies)
             print(f"\n평균 Latency: {avg_latency:.2f} ms/쿼리")
-            print(f"최대 Latency: {max(latencies):.2f} ms | 최소 Latency: {min(latencies):.2f} ms")
+            print(
+                f"최대 Latency: {max(latencies):.2f} ms | 최소 Latency: {min(latencies):.2f} ms"
+            )
 
         # 전략 분포 (Adaptive 모드일 때)
         if args.use_adaptive:
@@ -645,7 +680,6 @@ def test_adaptive_search(args, split_image_paths=None):
                 pct = 100 * count / len(all_metrics)
                 bar = "█" * int(pct / 2)
                 print(f"  Rank {rank:2d}: {count:3d}개 ({pct:5.1f}%) {bar}")
-        
 
         print("=" * 80)
 
@@ -654,35 +688,35 @@ def test_adaptive_search(args, split_image_paths=None):
         import json
         import csv
         from datetime import datetime
-        
+
         # 타임스탬프 생성
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         dataset_suffix = f"_{args.dataset}" if args.dataset else ""
-        
+
         # CSV 저장
         csv_path = f"query_logs{dataset_suffix}_{timestamp}.csv"
-        with open(csv_path, 'w', newline='', encoding='utf-8') as f:
+        with open(csv_path, "w", newline="", encoding="utf-8") as f:
             if query_logs:
                 writer = csv.DictWriter(f, fieldnames=query_logs[0].keys())
                 writer.writeheader()
                 writer.writerows(query_logs)
         print(f"\n✓ 쿼리별 로그 저장: {csv_path}")
-        
+
         # JSON 저장 (더 풍부한 메타데이터 포함)
         json_path = f"query_logs{dataset_suffix}_{timestamp}.json"
         log_data = {
-            'metadata': {
-                'timestamp': timestamp,
-                'dataset': args.dataset,
-                'total_queries': len(query_logs),
-                'use_adaptive': args.use_adaptive,
-                'rind_threshold': args.rind_threshold,
-                'boost_factor': args.boost_factor,
-                'blend_alpha': args.blend_alpha,
+            "metadata": {
+                "timestamp": timestamp,
+                "dataset": args.dataset,
+                "total_queries": len(query_logs),
+                "use_adaptive": args.use_adaptive,
+                "rind_threshold": args.rind_threshold,
+                "boost_factor": args.boost_factor,
+                "blend_alpha": args.blend_alpha,
             },
-            'queries': query_logs
+            "queries": query_logs,
         }
-        with open(json_path, 'w', encoding='utf-8') as f:
+        with open(json_path, "w", encoding="utf-8") as f:
             json.dump(log_data, f, indent=2, ensure_ascii=False)
         print(f"✓ 쿼리별 로그 저장 (JSON): {json_path}")
 
@@ -749,9 +783,21 @@ def main():
 
     # Retrieval 모드 선택
     parser.add_argument(
+        "--search_mode",
+        type=str,
+        choices=["clip", "blip", "clip_blip"],
+        default="clip",
+        help="검색 모드 선택: clip (CLIP만), blip (BLIP만), clip_blip (CLIP + BLIP rerank). default: clip",
+    )
+    parser.add_argument(
         "--use_adaptive",
         action="store_true",
-        help="Adaptive Retrieval 사용 (임계값 기반 global/focused 자동 선택). 없으면 일반 global search만 수행",
+        help="Adaptive Retrieval 사용 (임계값 기반 global/weighted 자동 선택). --search_mode와 함께 사용 가능",
+    )
+    parser.add_argument(
+        "--use_rerank",
+        action="store_true",
+        help="[Deprecated] BLIP re-ranking 사용. 대신 --search_mode clip_blip 사용 권장",
     )
     # GPU 효율성
     parser.add_argument(
@@ -771,25 +817,24 @@ def main():
         action="store_true",
         help="FP16 (Mixed Precision) 사용 - 메모리 50%% 절감, 약간의 정확도 손실",
     )
-
     # RIND 논문식 단일 파라미터
     parser.add_argument(
         "--rind_threshold",
         type=float,
-        default=0.045,
-        help="θ (RIND 임계값) - 전략 결정 + 토큰 선택에 사용 (default: 0.045, Fine-tuned with Option B)",
+        default=0.0387,  # 이 값은 데이터셋별 최적값으로 자동 대체됨
+        help="θ (RIND 임계값) - 전략 결정 + 토큰 선택에 사용 (default: auto-tuned per dataset)",
     )
     parser.add_argument(
         "--boost_factor",
         type=float,
-        default=1.5,
-        help="중요 토큰 가중치 배율 - 중요 토큰을 몇 배 강조할지 (default: 1.5, 튜닝됨)",                                                                                                                                                                                                                                                                                                                                                     
+        default=1.5,  # 이 값은 데이터셋별 최적값으로 자동 대체됨
+        help="중요 토큰 가중치 배율 - 중요 토큰을 몇 배 강조할지 (default: auto-tuned per dataset)",
     )
     parser.add_argument(
         "--blend_alpha",
         type=float,
-        default=0.2,
-        help="EOS-weighted 임베딩 블렌딩 비율 - 0=EOS만, 1=weighted만 (default: 0.2, 튜닝됨)",
+        default=0.2,  # 이 값은 데이터셋별 최적값으로 자동 대체됨
+        help="EOS-weighted 임베딩 블렌딩 비율 - 0=EOS만, 1=weighted만 (default: auto-tuned per dataset)",
     )
 
     # 데이터 경로
@@ -800,6 +845,40 @@ def main():
     args = parser.parse_args()
     args.dataset_original = args.dataset
     args.dataset = canonical_dataset_name(args.dataset)
+
+    # Backward compatibility: --use_rerank를 search_mode로 변환
+    if args.use_rerank and args.search_mode == "clip":
+        args.search_mode = "clip_blip"
+        print("ℹ️  --use_rerank is deprecated. Using --search_mode clip_blip instead.")
+
+    # search_mode에 따라 use_rerank 설정 (내부 호환성)
+    args.use_rerank = (args.search_mode == "clip_blip")
+
+    # 데이터셋별 최적 하이퍼파라미터 자동 적용
+    if args.dataset and args.use_adaptive:
+        optimal_params = DATASET_OPTIMAL_PARAMS.get(args.dataset)
+        if optimal_params:
+            # CLI에서 명시적으로 지정하지 않은 경우에만 최적값 적용
+            parser_defaults = {
+                'rind_threshold': 0.0387,
+                'boost_factor': 1.5,
+                'blend_alpha': 0.2,
+            }
+
+            # rind_threshold
+            if args.rind_threshold == parser_defaults['rind_threshold']:
+                args.rind_threshold = optimal_params['rind_threshold']
+                print(f"📊 Using optimal rind_threshold for {display_dataset(args.dataset)}: {args.rind_threshold}")
+
+            # boost_factor
+            if args.boost_factor == parser_defaults['boost_factor']:
+                args.boost_factor = optimal_params['boost_factor']
+                print(f"📊 Using optimal boost_factor for {display_dataset(args.dataset)}: {args.boost_factor}")
+
+            # blend_alpha
+            if args.blend_alpha == parser_defaults['blend_alpha']:
+                args.blend_alpha = optimal_params['blend_alpha']
+                print(f"📊 Using optimal blend_alpha for {display_dataset(args.dataset)}: {args.blend_alpha}")
 
     # 테스트 실행
     try:
