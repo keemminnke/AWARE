@@ -277,9 +277,11 @@ def test_adaptive_search(args, split_image_paths=None):
     split_image_paths = None
     auto_split = DATASET_AUTO_SPLIT.get(args.dataset) if args.dataset else None
 
+    # 데이터 로드
+    all_data = system.load_data()
+
     if auto_split:
-        # 먼저 검색 범위용 이미지 경로 목록을 전체 데이터에서 생성
-        all_data = system.load_data()
+        # Split 기반 필터링 (MSCOCO의 경우)
         split_image_paths = set()
         for entry in all_data:
             if entry.get("split", "").lower() == auto_split.lower():
@@ -288,8 +290,19 @@ def test_adaptive_search(args, split_image_paths=None):
         print(
             f"  → '{auto_split}' split 검색 범위: {len(split_image_paths):,}개 이미지"
         )
+    elif args.dataset == "flickr":
+        # Flickr의 경우: 데이터셋 기반 필터링 (1,000개 이미지만)
+        split_image_paths = set()
+        for entry in all_data:
+            if entry.get("dataset") == "flickr_1k_test":
+                split_image_paths.add(entry["img_path"])
 
-        # 그 다음 쿼리 필터링
+        print(
+            f"  → Flickr 검색 범위: {len(split_image_paths):,}개 이미지"
+        )
+
+    # 쿼리 필터링 (auto_split이 있는 경우에만)
+    if auto_split:
         original_count = len(queries)
         queries = [
             q for q in queries if q.get("split", "").lower() == auto_split.lower()
