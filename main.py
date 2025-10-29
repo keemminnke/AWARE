@@ -290,7 +290,7 @@ def test_adaptive_search(args, split_image_paths=None):
         print(
             f"  → '{auto_split}' split 검색 범위: {len(split_image_paths):,}개 이미지"
         )
-    elif args.dataset == "flickr":
+    elif args.dataset == "flickr_1k_test":
         # Flickr의 경우: 데이터셋 기반 필터링 (1,000개 이미지만)
         split_image_paths = set()
         for entry in all_data:
