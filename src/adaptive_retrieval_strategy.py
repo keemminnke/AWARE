@@ -34,8 +34,7 @@ class CLIPAttentionAnalyzer:
         print(f"Loading CLIP text model for attention analysis: {model_name}...")
         self.tokenizer = CLIPTokenizerFast.from_pretrained(model_name)
         self.text_model = CLIPTextModel.from_pretrained(
-            model_name, 
-            attn_implementation="eager"  # SDPA는 output_attentions를 지원하지 않음
+            model_name
         ).eval().to(device)
         
         # spaCy 로드
