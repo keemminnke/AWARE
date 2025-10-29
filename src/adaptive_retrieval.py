@@ -10,7 +10,7 @@ from src.adaptive_retrieval_strategy import (
     create_adaptive_retrieval_strategy,
     AdaptiveRetrievalStrategy,
 )
-from src.blip import re_rank_blip_ultrafast, re_rank_blip_fast
+from src.blip import re_rank_blip_ultrafast
 
 
 class AdaptiveRetrievalSystem(RetrievalSystem):
@@ -135,8 +135,12 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
 
             # BLIP re-ranking for non-weighted path
             if use_rerank:
-                reranked = re_rank_blip_fast(
-                    question, retrieved_paths, top_k=len(retrieved_paths), data_dir=self.data_path
+                reranked = re_rank_blip_ultrafast(
+                    text_query=question,
+                    image_paths=retrieved_paths,
+                    alpha=0.7,
+                    batch_size=64,
+                    top_k=len(retrieved_paths)
                 )
                 retrieved_paths, scores = zip(*reranked)
 
@@ -188,8 +192,12 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
 
             # BLIP re-ranking for global search (base CLIP + BLIP)
             if use_rerank:
-                reranked = re_rank_blip_fast(
-                    question, retrieved_paths, top_k=len(retrieved_paths), data_dir=self.data_path
+                reranked = re_rank_blip_ultrafast(
+                    text_query=question,
+                    image_paths=retrieved_paths,
+                    alpha=0.7,
+                    batch_size=64,
+                    top_k=len(retrieved_paths)
                 )
                 retrieved_paths, scores = zip(*reranked)
 
@@ -265,10 +273,14 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             split_image_paths=split_image_paths,
         )
 
-        # BLIP re-ranking for weighted search (weighted CLIP + BLIP)
+        # BLIP ITM+ITC re-ranking for weighted search (weighted CLIP + BLIP)
         if use_rerank:
-            reranked = re_rank_blip_fast(
-                question, retrieved_paths, top_k=len(retrieved_paths), data_dir=self.data_path
+            reranked = re_rank_blip_ultrafast(
+                text_query=question,
+                image_paths=retrieved_paths,
+                alpha=0.7,
+                batch_size=64,
+                top_k=len(retrieved_paths)
             )
             retrieved_paths, scores = zip(*reranked)
 
@@ -320,6 +332,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         blend_alpha: float = 0.3,
         batch_size: int = 32,
         split_image_paths: set = None,
+        use_blip_itm_rerank: bool = False,
     ) -> List[Tuple[List[str], np.ndarray, Dict]]:
         """
         여러 쿼리를 가중치 기반으로 배치 처리 (최적화)
@@ -359,20 +372,57 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                     # 전체 이미지에서 검색 (None이면 search_batch가 전체 검색)
                     candidate_paths_list = [None] * len(questions)
 
-                # BLIP 배치 검색
-                if candidate_paths_list[0] is not None:
-                    blip_results = blip_retriever.search_batch(
-                        text_queries=questions,
-                        candidate_paths_list=candidate_paths_list,
-                        k=k,
-                        text_batch_size=32,
-                    )
-                else:
-                    # 전체 검색 (각 쿼리별로)
+                # BLIP 검색
+                if use_blip_itm_rerank:
+                    # ITM + ITC 방식: Stage 1 (ITC로 256개) → Stage 2 (ITM+ITC로 k개)
+                    print(f"[BLIP ITM+ITC] Stage 1: ITC search for 256 candidates")
+
+                    # Stage 1: ITC로 많은 후보 가져오기
+                    stage1_k = 256
+                    if candidate_paths_list[0] is not None:
+                        itc_results = blip_retriever.search_batch(
+                            text_queries=questions,
+                            candidate_paths_list=candidate_paths_list,
+                            k=stage1_k,
+                            text_batch_size=32,
+                        )
+                    else:
+                        itc_results = []
+                        for question in questions:
+                            result = blip_retriever.search(question, k=stage1_k, candidate_paths=None)
+                            itc_results.append(result)
+
+                    # Stage 2: ITM+ITC로 최종 k개 선택
+                    print(f"[BLIP ITM+ITC] Stage 2: ITM+ITC scoring for top {k}")
                     blip_results = []
-                    for question in questions:
-                        result = blip_retriever.search(question, k=k, candidate_paths=None)
-                        blip_results.append(result)
+                    for i, question in enumerate(questions):
+                        if itc_results[i]:
+                            paths, scores = zip(*itc_results[i])
+                            # ITM + ITC scoring
+                            final_results = re_rank_blip_ultrafast(
+                                text_query=question,
+                                image_paths=list(paths),
+                                alpha=0.7,  # ITM weight
+                                batch_size=64,
+                                top_k=k,
+                            )
+                            blip_results.append(final_results)
+                        else:
+                            blip_results.append([])
+                else:
+                    # ITC only (embedding-based, 빠름)
+                    if candidate_paths_list[0] is not None:
+                        blip_results = blip_retriever.search_batch(
+                            text_queries=questions,
+                            candidate_paths_list=candidate_paths_list,
+                            k=k,
+                            text_batch_size=32,
+                        )
+                    else:
+                        blip_results = []
+                        for question in questions:
+                            result = blip_retriever.search(question, k=k, candidate_paths=None)
+                            blip_results.append(result)
 
                 # 결과 구성
                 for i, (question, query_idx) in enumerate(zip(questions, query_indices)):
@@ -536,8 +586,12 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
 
                 # BLIP re-ranking for global search too! (base CLIP + BLIP)
                 if use_rerank:
-                    reranked = re_rank_blip_fast(
-                        question, paths, top_k=len(paths), data_dir=self.data_path
+                    reranked = re_rank_blip_ultrafast(
+                        text_query=question,
+                        image_paths=paths,
+                        alpha=0.7,
+                        batch_size=64,
+                        top_k=len(paths)
                     )
                     paths, scores = zip(*reranked)
 
@@ -614,8 +668,12 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
 
                 # Use fast BLIP with precomputed embeddings (10-20x faster!)
                 if use_rerank:
-                    reranked = re_rank_blip_fast(
-                        question, paths, top_k=len(paths), data_dir=self.data_path
+                    reranked = re_rank_blip_ultrafast(
+                        text_query=question,
+                        image_paths=paths,
+                        alpha=0.7,
+                        batch_size=64,
+                        top_k=len(paths)
                     )
                     paths, scores = zip(*reranked)
 

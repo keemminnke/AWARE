@@ -93,7 +93,7 @@ def process_batch(
     batch_questions = [q["question"] for q in batch_queries]
     batch_indices = [q.get("img_id", 0) for q in batch_queries]
 
-    search_k = max(args.top_k, 30)
+    search_k = max(args.top_k, 128)
 
     # 배치 검색 수행
     start_time = time.time()
@@ -119,6 +119,7 @@ def process_batch(
         blend_alpha=args.blend_alpha,
         batch_size=args.batch_size,
         split_image_paths=split_image_paths,
+        use_blip_itm_rerank=args.use_blip_itm_rerank,
     )
     end_time = time.time()
     batch_latency = (end_time - start_time) * 1000 / len(batch_queries)
@@ -790,7 +791,7 @@ def main():
         help="최대 테스트 쿼리 개수 (default: 100, -1이면 전체)",
     )
     parser.add_argument(
-        "--top_k", type=int, default=5, help="검색할 이미지 개수 (default: 5)"
+        "--top_k", type=int, default=30, help="검색할 이미지 개수 (default: 5)"
     )
     parser.add_argument("--verbose", action="store_true", help="상세 출력")
 
@@ -811,6 +812,11 @@ def main():
         "--use_rerank",
         action="store_true",
         help="[Deprecated] BLIP re-ranking 사용. 대신 --search_mode clip_blip 사용 권장",
+    )
+    parser.add_argument(
+        "--use_blip_itm_rerank",
+        action="store_true",
+        help="BLIP 모드에서 ITM re-ranking 사용 (Stage 1: ITC fast search → Stage 2: ITM+ITC rerank)",
     )
     # GPU 효율성
     parser.add_argument(
