@@ -351,9 +351,11 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                 if split_image_paths is not None:
                     # split_image_paths를 순회 (5k개) - 124k개 순회보다 훨씬 빠름!
                     filtered_paths = [p for p in split_image_paths if p in blip_retriever.path_to_idx]
+                    print(f"[DEBUG] Split filtering: {len(split_image_paths)} → {len(filtered_paths)} images")
                     # 모든 쿼리에 동일한 candidate list 사용
                     candidate_paths_list = [filtered_paths] * len(questions)
                 else:
+                    print(f"[DEBUG] No split filtering - searching all {len(blip_retriever.image_paths)} images")
                     # 전체 이미지에서 검색 (None이면 search_batch가 전체 검색)
                     candidate_paths_list = [None] * len(questions)
 
