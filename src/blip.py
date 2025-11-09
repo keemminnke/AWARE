@@ -201,6 +201,125 @@ def re_rank_blip_ultrafast(
     return sorted(zip(paths, scores), key=lambda x: x[1], reverse=True)
 
 
+def re_rank_blip_ultrafast_batch(
+    text_queries: List[str],
+    candidate_paths_list: List[List[str]],
+    alpha: float = 0.7,
+    batch_size: int = 64,
+    num_workers: int = 8,
+) -> List[List[Tuple[str, float]]]:
+    """
+    Batch BLIP re-ranking for multiple queries:
+    - Load all unique images once
+    - Batch encode all text queries
+    - Process all (query, image) pairs in batches
+
+    Args:
+        text_queries: List of text queries
+        candidate_paths_list: List of candidate image paths for each query
+        alpha: ITM weight (default 0.7)
+        batch_size: Batch size for inference
+        num_workers: Number of workers for image loading
+
+    Returns:
+        List of [(path, score), ...] for each query
+    """
+    if not text_queries or not candidate_paths_list:
+        return [[] for _ in text_queries]
+
+    # 1) Collect all unique image paths and load once
+    all_paths_set = set()
+    for paths in candidate_paths_list:
+        all_paths_set.update(paths)
+
+    unique_paths = list(all_paths_set)
+
+    # Load all unique images in parallel
+    def load_image(p):
+        try:
+            return Image.open(p).convert("RGB")
+        except Exception:
+            return Image.new("RGB", (224, 224), (255, 255, 255))
+
+    with ThreadPoolExecutor(max_workers=num_workers) as ex:
+        unique_images = list(ex.map(load_image, unique_paths))
+
+    path_to_image = {p: img for p, img in zip(unique_paths, unique_images)}
+
+    # 2) Build (query_idx, image_path) pairs
+    pairs = []
+    for q_idx, paths in enumerate(candidate_paths_list):
+        for path in paths:
+            pairs.append((q_idx, path))
+
+    if not pairs:
+        return [[] for _ in text_queries]
+
+    # 3) Batch inference on all pairs
+    all_scores = {}  # (query_idx, path) -> score
+
+    for batch_start in range(0, len(pairs), batch_size):
+        batch_pairs = pairs[batch_start : batch_start + batch_size]
+
+        # Prepare batch
+        batch_queries = [text_queries[q_idx] for q_idx, _ in batch_pairs]
+        batch_images = [path_to_image[path] for _, path in batch_pairs]
+
+        inputs = processor(
+            text=batch_queries,
+            images=batch_images,
+            return_tensors="pt",
+            padding=True,
+        ).to(device)
+
+        inputs = {
+            k: v.half() if v.dtype == torch.float32 else v for k, v in inputs.items()
+        }
+
+        with autocast():
+            outputs = model(**inputs, return_dict=True)
+
+        # ITM probability
+        logits = extract_logits(outputs)
+        if logits.ndim == 2 and logits.size(-1) == 2:
+            probs = F.softmax(logits, dim=-1)[:, 1]
+        else:
+            probs = torch.sigmoid(logits.squeeze())
+        itm_probs = probs.detach().cpu().numpy()
+
+        # ITC similarity
+        itc_logits = extract_itc(outputs)
+        if itc_logits is not None:
+            sims = torch.tanh(itc_logits.squeeze()).add(1).div(2)
+            itc_sims = sims.detach().cpu().numpy()
+        else:
+            itc_sims = [0.5] * len(batch_pairs)
+
+        # Combine scores
+        for idx, (q_idx, path) in enumerate(batch_pairs):
+            query_len = len(text_queries[q_idx].split())
+            alpha_adj = 0.7 if query_len < 8 else 0.5
+            final_score = alpha_adj * itm_probs[idx] + (1 - alpha_adj) * itc_sims[idx]
+            all_scores[(q_idx, path)] = final_score
+
+        del inputs, outputs
+        torch.cuda.empty_cache() if device == "cuda" else None
+
+    # 4) Group results by query
+    results = []
+    for q_idx, paths in enumerate(candidate_paths_list):
+        query_results = []
+        for path in paths:
+            score = all_scores.get((q_idx, path), 0.0)
+            query_results.append((path, score))
+
+        # Sort by score
+        query_results.sort(key=lambda x: x[1], reverse=True)
+        results.append(query_results)
+
+    return results
+
+
 # ------------------------------------------------------------
 # Fast BLIP Retriever (using precomputed embeddings)
 # ------------------------------------------------------------

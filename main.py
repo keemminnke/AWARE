@@ -93,7 +93,7 @@ def process_batch(
     batch_questions = [q["question"] for q in batch_queries]
     batch_indices = [q.get("img_id", 0) for q in batch_queries]
 
-    search_k = max(args.top_k, 128)
+    search_k = max(args.top_k, 256)
 
     # 배치 검색 수행
     start_time = time.time()

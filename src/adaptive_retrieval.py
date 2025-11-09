@@ -10,7 +10,7 @@ from src.adaptive_retrieval_strategy import (
     create_adaptive_retrieval_strategy,
     AdaptiveRetrievalStrategy,
 )
-from src.blip import re_rank_blip_ultrafast
+from src.blip import re_rank_blip_ultrafast, re_rank_blip_ultrafast_batch
 
 
 class AdaptiveRetrievalSystem(RetrievalSystem):
@@ -617,8 +617,12 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
 
                 results[orig_idx] = (paths, scores, strategy_info)
 
-        # 5. Weighted 쿼리 개별 처리 (느림, 하지만 어쩔 수 없음)
+        # 5. Weighted 쿼리 배치 처리 (최적화!)
         if weighted_queries:
+            # Step 1: 모든 weighted 쿼리에 대해 CLIP 검색 먼저 수행
+            weighted_clip_results = []
+            weighted_metadata = []
+
             for orig_idx, question, query_idx, analysis in weighted_queries:
                 # spaCy 문서
                 doc = self.adaptive_strategy.analyzer.nlp(question)
@@ -654,7 +658,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
 
                 important_token_indices = sorted(list(set(important_token_indices)))
 
-                # 검색 (dataset_name/split 고려)
+                # CLIP weighted 검색 (dataset_name/split 고려)
                 paths, scores = self.search_global_weighted(
                     retriever_name=retriever_name,
                     text_query=question,
@@ -666,38 +670,78 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                     split_image_paths=split_image_paths,
                 )
 
-                # Use fast BLIP with precomputed embeddings (10-20x faster!)
-                if use_rerank:
-                    reranked = re_rank_blip_ultrafast(
-                        text_query=question,
-                        image_paths=paths,
-                        alpha=0.7,
-                        batch_size=64,
-                        top_k=len(paths)
-                    )
-                    paths, scores = zip(*reranked)
-
-                self.stats["total_queries"] += 1
-                self.stats["weighted_searches"] += 1
-
-                strategy_info = {
-                    "strategy": "weighted",
-                    "original_query": question,
-                    "reconstructed_query": question,
+                weighted_clip_results.append(paths)
+                weighted_metadata.append({
+                    "orig_idx": orig_idx,
+                    "question": question,
+                    "query_idx": query_idx,
+                    "analysis": analysis,
                     "key_tokens": key_tokens,
-                    "max_rind_score": analysis.get("max_rind_score", 0.0),
-                    "mean_rind_score": analysis.get("mean_rind_score", 0.0),
-                    "rind_threshold": analysis.get(
-                        "rind_threshold", self.adaptive_strategy.rind_threshold
-                    ),
                     "important_token_indices": important_token_indices,
-                    "boost_factor": boost_factor,
-                    "weighted_query_enabled": True,
-                }
+                    "scores": scores,
+                })
 
-                # (사후 Split 필터링은 불필요; 사전 후보 제한으로 해결)
+            # Step 2: BLIP 배치 재랭킹 (한 번에!)
+            if use_rerank and weighted_clip_results:
+                batch_queries = [meta["question"] for meta in weighted_metadata]
+                batch_reranked = re_rank_blip_ultrafast_batch(
+                    text_queries=batch_queries,
+                    candidate_paths_list=weighted_clip_results,
+                    alpha=0.7,
+                    batch_size=64,
+                )
 
-                results[orig_idx] = (paths, scores, strategy_info)
+                # Step 3: 결과 구성
+                for i, meta in enumerate(weighted_metadata):
+                    if batch_reranked[i]:
+                        paths, scores = zip(*batch_reranked[i])
+                    else:
+                        paths, scores = weighted_clip_results[i], meta["scores"]
+
+                    self.stats["total_queries"] += 1
+                    self.stats["weighted_searches"] += 1
+
+                    strategy_info = {
+                        "strategy": "weighted",
+                        "original_query": meta["question"],
+                        "reconstructed_query": meta["question"],
+                        "key_tokens": meta["key_tokens"],
+                        "max_rind_score": meta["analysis"].get("max_rind_score", 0.0),
+                        "mean_rind_score": meta["analysis"].get("mean_rind_score", 0.0),
+                        "rind_threshold": meta["analysis"].get(
+                            "rind_threshold", self.adaptive_strategy.rind_threshold
+                        ),
+                        "important_token_indices": meta["important_token_indices"],
+                        "boost_factor": boost_factor,
+                        "weighted_query_enabled": True,
+                    }
+
+                    results[meta["orig_idx"]] = (paths, scores, strategy_info)
+            else:
+                # BLIP 재랭킹 없이 CLIP 결과만 사용
+                for i, meta in enumerate(weighted_metadata):
+                    paths = weighted_clip_results[i]
+                    scores = meta["scores"]
+
+                    self.stats["total_queries"] += 1
+                    self.stats["weighted_searches"] += 1
+
+                    strategy_info = {
+                        "strategy": "weighted",
+                        "original_query": meta["question"],
+                        "reconstructed_query": meta["question"],
+                        "key_tokens": meta["key_tokens"],
+                        "max_rind_score": meta["analysis"].get("max_rind_score", 0.0),
+                        "mean_rind_score": meta["analysis"].get("mean_rind_score", 0.0),
+                        "rind_threshold": meta["analysis"].get(
+                            "rind_threshold", self.adaptive_strategy.rind_threshold
+                        ),
+                        "important_token_indices": meta["important_token_indices"],
+                        "boost_factor": boost_factor,
+                        "weighted_query_enabled": True,
+                    }
+
+                    results[meta["orig_idx"]] = (paths, scores, strategy_info)
 
         return results
 
