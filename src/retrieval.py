@@ -83,7 +83,7 @@ class CLIPRetriever(BaseRetriever):
 
         if self.device == "cuda" and self.gpu_memory_fraction < 1.0:
             torch.cuda.set_per_process_memory_fraction(self.gpu_memory_fraction, 0)
-            print(f"  → GPU 메모리 제한: {self.gpu_memory_fraction*100:.0f}%")
+            print(f"  → GPU memory limit: {self.gpu_memory_fraction*100:.0f}%")
 
         self.processor = CLIPProcessor.from_pretrained(self.model_name)
         self.tokenizer = CLIPTokenizerFast.from_pretrained(self.model_name)
@@ -91,7 +91,7 @@ class CLIPRetriever(BaseRetriever):
 
         if self.use_fp16 and self.device == "cuda":
             self.model = self.model.half()
-            print("  → FP16 (Mixed Precision) 활성화 - 메모리 절감")
+            print("  → FP16 (Mixed Precision) enabled - memory reduced")
 
         self.model.to(self.device)
         self.model.eval()
@@ -145,11 +145,11 @@ class CLIPRetriever(BaseRetriever):
             1. Compute the base EOS embedding (standard CLIP behaviour).
             2. Aggregate token embeddings with the provided weights / indices.
             3. Blend the base embedding with the weighted residual.
-        
+
         Args:
-            boost_factor: 가중치 배율 (최대 3.0으로 캡핑됨)
+            boost_factor: Weight ratio (capped at maximum 3.0)
         """
-        # boost_factor 캡 적용 (과도한 가중치 방지)
+        # Apply boost_factor cap (prevent excessive weighting)
         boost_factor = min(boost_factor, 3.0)
         inputs = self.tokenizer(
             text,
@@ -196,29 +196,29 @@ class CLIPRetriever(BaseRetriever):
             
         base_emb = F.normalize(base_emb, dim=0)
 
-        # Prepare weights (비선택 토큰은 0으로 설정하여 중요 토큰만 강조)
+        # Prepare weights (set non-selected tokens to 0 to emphasize important tokens only)
         if token_weights is not None:
             weights = torch.tensor(token_weights, dtype=torch.float32, device=self.device)
             if weights.numel() < valid_len:
-                # 비선택 토큰은 0으로 패딩 (1이 아님!)
+                # Pad non-selected tokens with 0 (not 1!)
                 pad = torch.zeros(valid_len - weights.numel(), dtype=torch.float32, device=self.device)
                 weights = torch.cat([weights, pad], dim=0)
             weights = weights[:valid_len]
         else:
-            # 기본값을 0으로 시작 (선택된 토큰만 boost_factor 적용)
+            # Start with default 0 (apply boost_factor only to selected tokens)
             weights = torch.zeros(valid_len, dtype=torch.float32, device=self.device)
             for idx in important_token_indices or []:
                 if 0 <= idx < valid_len:
                     weights[idx] = boost_factor
-        
-        # 가중치 합이 0이면 base embedding 반환
+
+        # If weight sum is 0, return base embedding
         weight_sum = weights.sum()
         if weight_sum <= 1e-6:
             return base_emb.unsqueeze(0).detach().cpu().numpy().astype(np.float32)
 
         weights = weights / weight_sum
         weighted_hidden = (weights.unsqueeze(1) * hidden_states).sum(dim=0)
-        
+
         # Apply text projection to weighted hidden state
         if hasattr(self.model, 'text_projection') and self.model.text_projection is not None:
             if isinstance(self.model.text_projection, torch.nn.Linear):
@@ -227,10 +227,10 @@ class CLIPRetriever(BaseRetriever):
                 weighted_emb = weighted_hidden @ self.model.text_projection
         else:
             weighted_emb = weighted_hidden
-            
+
         weighted_emb = F.normalize(weighted_emb, dim=0)
 
-        # blend_alpha를 직접 사용 (0=base only, 1=weighted only)
+        # Use blend_alpha directly (0=base only, 1=weighted only)
         combined = (1.0 - blend_alpha) * base_emb + blend_alpha * weighted_emb
         combined = F.normalize(combined, dim=0)
 
@@ -356,7 +356,7 @@ class RetrievalSystem:
         self.image_paths: Dict[str, Dict[int | str, List[str]]] = defaultdict(dict)
         self.faiss_indices: Dict[str, faiss.Index] = {}
         
-        # Per-dataset 서브 인덱스 캐시 (키: retriever_name + dataset_name + split_hash)
+        # Per-dataset sub-index cache (key: retriever_name + dataset_name + split_hash)
         self._dataset_index_cache: Dict[str, Tuple[faiss.Index, List[int], List[str]]] = {}
 
     def load_data(self) -> List[Dict]:
@@ -585,17 +585,17 @@ class RetrievalSystem:
         split_image_paths: Optional[Set[str]] = None,
     ) -> Tuple[List[str], np.ndarray]:
         """
-        가중치가 적용된 쿼리로 전역/데이터셋별 검색
-        
+        Search with weighted query on global/per-dataset basis
+
         Args:
-            retriever_name: 사용할 retriever 이름
-            text_query: 원본 쿼리 텍스트 (잘라지지 않음!)
-            token_weights: 각 토큰의 명시적 가중치
-            important_token_indices: 강조할 토큰의 인덱스 리스트
-            boost_factor: 중요 토큰에 적용할 가중치 배율
-            k: 검색할 결과 개수
-            dataset_name: 데이터셋 이름 (None이면 전역 검색)
-            
+            retriever_name: Name of retriever to use
+            text_query: Original query text (not truncated!)
+            token_weights: Explicit weights for each token
+            important_token_indices: List of token indices to emphasize
+            boost_factor: Weight ratio to apply to important tokens
+            k: Number of results to retrieve
+            dataset_name: Dataset name (None for global search)
+
         Returns:
             (retrieved_paths, scores)
         """
@@ -607,9 +607,9 @@ class RetrievalSystem:
                 f"FAISS index for {retriever_name} is not built or is None."
             )
 
-        # 가중치가 적용된 쿼리 임베딩 생성
+        # Generate weighted query embedding
         query_emb = self.retrievers[retriever_name].encode_text_weighted(
-            text_query, 
+            text_query,
             token_weights=token_weights,
             important_token_indices=important_token_indices,
             boost_factor=boost_factor,
@@ -621,17 +621,17 @@ class RetrievalSystem:
 
         # Build candidate list by dataset and/or split filter
         if dataset_name or split_image_paths is not None:
-            # 캐시 키 생성
+            # Generate cache key
             split_hash = ""
             if split_image_paths is not None:
                 split_hash = f"_split_{hash(frozenset(split_image_paths))}"
             cache_key = f"{retriever_name}_{dataset_name or 'all'}{split_hash}"
-            
-            # 캐시 확인
+
+            # Check cache
             if cache_key in self._dataset_index_cache:
                 index, candidate_idx, candidate_paths = self._dataset_index_cache[cache_key]
             else:
-                # 캐시 미스: 새로운 인덱스 생성
+                # Cache miss: create new index
                 candidate_idx = []
                 for i, path in enumerate(all_paths):
                     if dataset_name and dataset_name not in path:
@@ -645,13 +645,13 @@ class RetrievalSystem:
 
                 candidate_embs = self.image_embeddings[retriever_name]["global"][candidate_idx]
                 candidate_paths = [all_paths[i] for i in candidate_idx]
-                
+
                 dimension = candidate_embs.shape[1]
                 index = faiss.IndexFlatIP(dimension)
                 faiss.normalize_L2(candidate_embs)
                 index.add(candidate_embs)
-                
-                # 캐시에 저장
+
+                # Store in cache
                 self._dataset_index_cache[cache_key] = (index, candidate_idx, candidate_paths)
 
             scores, indices = index.search(query_emb, k)
@@ -681,23 +681,23 @@ class RetrievalSystem:
                 f"FAISS index for {retriever_name} is not built or is None."
             )
 
-        query_emb = self.retrievers[retriever_name].encode_text(text_query) 
+        query_emb = self.retrievers[retriever_name].encode_text(text_query)
         faiss.normalize_L2(query_emb)
 
         all_paths = self.image_paths[retriever_name]["global"]
 
-        # 캐시 키 생성 (dataset_name + split 해시)
+        # Generate cache key (dataset_name + split hash)
         split_hash = ""
         if split_image_paths is not None:
-            # split_image_paths의 해시를 캐시 키로 사용
+            # Use split_image_paths hash as cache key
             split_hash = f"_split_{hash(frozenset(split_image_paths))}"
         cache_key = f"{retriever_name}_{dataset_name}{split_hash}"
-        
-        # 캐시 확인
+
+        # Check cache
         if cache_key in self._dataset_index_cache:
             index, candidate_idx, candidate_paths = self._dataset_index_cache[cache_key]
         else:
-            # 캐시 미스: 새로운 인덱스 생성
+            # Cache miss: create new index
             candidate_idx = []
             for i, path in enumerate(all_paths):
                 if dataset_name not in path:
@@ -705,7 +705,7 @@ class RetrievalSystem:
                 if split_image_paths is not None and path not in split_image_paths:
                     continue
                 candidate_idx.append(i)
-            
+
             if not candidate_idx:
                 return [], np.array([])
 
@@ -716,8 +716,8 @@ class RetrievalSystem:
             index = faiss.IndexFlatIP(dimension)
             faiss.normalize_L2(candidate_embs)
             index.add(candidate_embs)
-            
-            # 캐시에 저장
+
+            # Store in cache
             self._dataset_index_cache[cache_key] = (index, candidate_idx, candidate_paths)
 
         scores, indices = index.search(query_emb, k)

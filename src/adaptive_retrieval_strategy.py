@@ -1,6 +1,6 @@
 """
 Adaptive Retrieval Strategy with CLIP Attention-based Query Analysis
-동적으로 전역 vs 집중 검색을 결정하고, 중요 토큰 기반 쿼리 재구성
+Dynamically decide between global vs focused search and reconstruct query based on important tokens
 """
 
 import spacy
@@ -11,14 +11,14 @@ from typing import Dict, Tuple, List, Optional
 import sys
 import os
 
-# 구체성 점수 시스템 import (Brysbaert Concreteness Dataset 기반)
+# Import specificity score system (based on Brysbaert Concreteness Dataset)
 parent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, parent_dir)
 from specificity_scores_auto_b import get_specificity_score
 
 
 class CLIPAttentionAnalyzer:
-    """CLIP attention score를 분석하여 토큰별 중요도 계산"""
+    """Analyze CLIP attention scores to calculate token importance"""
     
     def __init__(
         self, 
@@ -30,14 +30,14 @@ class CLIPAttentionAnalyzer:
         self.top_layers = top_layers
         self.device = device
         
-        # CLIP 텍스트 모델 로드
+        # Load CLIP text model
         print(f"Loading CLIP text model for attention analysis: {model_name}...")
         self.tokenizer = CLIPTokenizerFast.from_pretrained(model_name)
         self.text_model = CLIPTextModel.from_pretrained(
             model_name
         ).eval().to(device)
-        
-        # spaCy 로드
+
+        # Load spaCy
         try:
             self.nlp = spacy.load("en_core_web_sm")
         except OSError:
@@ -49,17 +49,17 @@ class CLIPAttentionAnalyzer:
         print("CLIP attention analyzer initialized!")
     
     def clip_token_weights_for_spacy(
-        self, 
-        text: str, 
+        self,
+        text: str,
         doc: Optional[spacy.tokens.Doc] = None
     ) -> Dict[int, float]:
         """
-        CLIP attention을 기반으로 spaCy 토큰별 가중치 계산
-        
+        Calculate per-token weights for spaCy tokens based on CLIP attention
+
         Args:
-            text: 원문 문자열
-            doc: spaCy nlp(text) 결과 (None이면 자동 생성)
-            
+            text: Original text string
+            doc: spaCy nlp(text) result (auto-generated if None)
+
         Returns:
             w = {spaCy_token_index: normalized_weight}
         """
@@ -79,8 +79,8 @@ class CLIPAttentionAnalyzer:
         input_ids = enc["input_ids"].to(self.device)
         offsets = enc["offset_mapping"][0].tolist()  # [(start, end), ...]
         sp_mask = enc["special_tokens_mask"][0].bool()  # True for [CLS]/[SEP]/PAD
-        
-        # CLIP attention 계산
+
+        # Compute CLIP attention
         with torch.no_grad():
             out = self.text_model(
                 input_ids=input_ids,
@@ -89,46 +89,46 @@ class CLIPAttentionAnalyzer:
                 return_dict=True,
             )
         
-        # 상위 레이어 attention 평균
+        # Average attention from top layers
         atts = torch.stack(out.attentions)  # [L, B, H, T, T]
         L = atts.shape[0]
-        use = atts[max(0, L - self.top_layers):]  # 상위 top_layers
+        use = atts[max(0, L - self.top_layers):]  # Top top_layers
         attn_mean = use.mean(dim=(0, 2))  # mean over layers & heads → [B, T, T]
         tok_mass = attn_mean.sum(dim=-1)[0]  # sum over dest tokens → [T]
-        
-        # 특수토큰 제거
+
+        # Remove special tokens
         tok_mass = tok_mass.masked_fill(sp_mask.to(self.device), 0.0)
         tok_mass = tok_mass.float().cpu().numpy()
         
-        # subword → spaCy 토큰 정렬 (문자 오프셋 겹침 비율로 가중 합)
+        # Align subwords → spaCy tokens (weighted sum by character offset overlap)
         w = {t.i: 0.0 for t in doc}
         for sw_idx, (s, e) in enumerate(offsets):
-            if sp_mask[sw_idx] or e <= s:  # 특수토큰/빈 오프셋 스킵
+            if sp_mask[sw_idx] or e <= s:  # Skip special tokens/empty offsets
                 continue
             sw_len = e - s
             sw_weight = float(tok_mass[sw_idx])
             if sw_weight == 0.0:
                 continue
-            
-            # 모든 spaCy 토큰과 겹침 계산
+
+            # Calculate overlap with all spaCy tokens
             for t in doc:
                 t_s = t.idx
                 t_e = t.idx + len(t.text)
                 overlap = max(0, min(t_e, e) - max(t_s, s))
                 if overlap > 0:
-                    w[t.i] += sw_weight * (overlap / sw_len)  # 길이 비례 분배
-        
-        # 정규화
+                    w[t.i] += sw_weight * (overlap / sw_len)  # Distribute proportionally by length
+
+        # Normalize
         total = sum(w.values())
         if total <= 1e-9:
-            # 콘텐츠 토큰만 균등 가중
+            # Uniform weight for content tokens only
             content_ids = [t.i for t in doc if t.pos_ not in ["PUNCT", "SPACE"]]
             for i in content_ids:
                 w[i] = 1.0 / max(1, len(content_ids))
         else:
             for i in w:
                 w[i] /= total
-        
+
         return w
     
     def clip_token_weights_for_spacy_batch(
@@ -137,32 +137,32 @@ class CLIPAttentionAnalyzer:
         docs: List[spacy.tokens.Doc]
     ) -> List[Dict[int, float]]:
         """
-        여러 텍스트의 CLIP attention 기반 토큰 가중치를 배치로 계산 (GPU 효율!)
-        
+        Calculate CLIP attention-based token weights for multiple texts in batch (GPU efficient!)
+
         Args:
-            texts: 원문 문자열 리스트
-            docs: spaCy 문서 리스트 (각 텍스트에 대응)
-            
+            texts: List of original text strings
+            docs: List of spaCy documents (corresponding to each text)
+
         Returns:
             List of {spaCy_token_index: normalized_weight} dicts
         """
         if not texts:
             return []
         
-        # CLIP tokenization (배치)
+        # CLIP tokenization (batch)
         enc = self.tokenizer(
             texts,
             return_tensors="pt",
             return_offsets_mapping=True,
             return_special_tokens_mask=True,
-            padding=True,  # 배치 처리 위해 padding 필요
+            padding=True,  # Padding required for batch processing
             truncation=True,
         )
         
         input_ids = enc["input_ids"].to(self.device)
         attention_mask = enc["attention_mask"].to(self.device)
         
-        # CLIP attention 계산 (배치로 한번에!)
+        # Compute CLIP attention (batch all at once!)
         with torch.no_grad():
             out = self.text_model(
                 input_ids=input_ids,
@@ -170,25 +170,25 @@ class CLIPAttentionAnalyzer:
                 output_attentions=True,
                 return_dict=True,
             )
-        
-        # 상위 레이어 attention 평균
+
+        # Average attention from top layers
         atts = torch.stack(out.attentions)  # [L, B, H, T, T]
         L, B = atts.shape[0], atts.shape[1]
-        use = atts[max(0, L - self.top_layers):]  # 상위 top_layers
+        use = atts[max(0, L - self.top_layers):]  # Top top_layers
         attn_mean = use.mean(dim=(0, 2))  # mean over layers & heads → [B, T, T]
         tok_mass = attn_mean.sum(dim=-1)  # sum over dest tokens → [B, T]
-        
-        # 각 샘플별로 처리
+
+        # Process each sample
         results = []
         for batch_idx, (text, doc) in enumerate(zip(texts, docs)):
             offsets = enc["offset_mapping"][batch_idx].tolist()
             sp_mask = enc["special_tokens_mask"][batch_idx].bool()
-            
-            # 특수토큰 제거
+
+            # Remove special tokens
             curr_tok_mass = tok_mass[batch_idx].masked_fill(sp_mask.to(self.device), 0.0)
             curr_tok_mass = curr_tok_mass.float().cpu().numpy()
-            
-            # subword → spaCy 토큰 정렬
+
+            # Align subwords → spaCy tokens
             w = {t.i: 0.0 for t in doc}
             for sw_idx, (s, e) in enumerate(offsets):
                 if sp_mask[sw_idx] or e <= s:
@@ -198,15 +198,15 @@ class CLIPAttentionAnalyzer:
                 if sw_weight == 0.0:
                     continue
                 
-                # 모든 spaCy 토큰과 겹침 계산
+                # Calculate overlap with all spaCy tokens
                 for t in doc:
                     t_s = t.idx
                     t_e = t.idx + len(t.text)
                     overlap = max(0, min(t_e, e) - max(t_s, s))
                     if overlap > 0:
                         w[t.i] += sw_weight * (overlap / sw_len)
-            
-            # 정규화
+
+            # Normalize
             total = sum(w.values())
             if total <= 1e-9:
                 content_ids = [t.i for t in doc if t.pos_ not in ["PUNCT", "SPACE"]]
@@ -226,24 +226,24 @@ class CLIPAttentionAnalyzer:
         doc: Optional[spacy.tokens.Doc] = None
     ) -> Dict[str, float]:
         """
-        쿼리의 복잡도를 분석하여 검색 전략 결정을 위한 지표 계산
-        
+        Analyze query complexity to calculate metrics for determining search strategy
+
         Returns:
             {
-                'attention_entropy': float,  # attention 분포의 엔트로피 (높을수록 분산됨)
-                'max_attention': float,      # 최대 attention 값
-                'top3_concentration': float, # 상위 3개 토큰 집중도
-                'content_token_ratio': float # 콘텐츠 토큰 비율
+                'attention_entropy': float,  # Entropy of attention distribution (higher = more dispersed)
+                'max_attention': float,      # Maximum attention value
+                'top3_concentration': float, # Concentration in top 3 tokens
+                'content_token_ratio': float # Ratio of content tokens
             }
         """
         if doc is None:
             doc = self.nlp(text)
         
         weights = self.clip_token_weights_for_spacy(text, doc)
-        
-        # 콘텐츠 토큰만 추출
+
+        # Extract content tokens only
         content_tokens = [
-            (t.i, t) for t in doc 
+            (t.i, t) for t in doc
             if t.pos_ in ["NOUN", "VERB", "ADJ", "PROPN", "NUM"]
         ]
         
@@ -256,11 +256,11 @@ class CLIPAttentionAnalyzer:
             }
         
         content_weights = [weights[t_i] for t_i, _ in content_tokens]
-        
-        # Attention entropy 계산
+
+        # Calculate attention entropy
         entropy = -sum(w * np.log(w + 1e-10) for w in content_weights if w > 1e-10)
-        
-        # 상위 3개 토큰 집중도
+
+        # Top 3 token concentration
         sorted_weights = sorted(content_weights, reverse=True)
         top3_concentration = sum(sorted_weights[:3])
         
@@ -274,18 +274,18 @@ class CLIPAttentionAnalyzer:
 
 class AdaptiveRetrievalStrategy:
     """
-    ACE 기반 동적 검색 전략 결정 및 가중치 적용
-    
+    ACE-based dynamic search strategy decision and weight application
+
     ACE (Retrieval-Informed Next-token Detection):
-    각 토큰에 대해 uncertainty, significance, semantics를 결합한 종합 점수로 평가
+    Evaluate each token with a comprehensive score combining uncertainty, significance, and semantics
     """
     
     def __init__(
         self,
         attention_analyzer: CLIPAttentionAnalyzer,
-        # ACE 논문식 단일 파라미터
-        ace_threshold: float = 0.045,  # θ: ACE 임계값 (전략 결정 + 토큰 선택) - Option B + Fine-tuned
-        max_key_tokens: int = 5,  # 최대 키워드 개수 (실용적 안전장치)
+        # ACE paper-style single parameter
+        ace_threshold: float = 0.045,  # θ: ACE threshold (strategy decision + token selection) - Option B + Fine-tuned
+        max_key_tokens: int = 5,  # Maximum number of keywords (practical safety limit)
     ):
         self.analyzer = attention_analyzer
         self.ace_threshold = ace_threshold
@@ -297,15 +297,15 @@ class AdaptiveRetrievalStrategy:
         doc: Optional[spacy.tokens.Doc] = None
     ) -> Dict[int, Dict[str, float]]:
         """
-        ACE 방식으로 각 토큰의 종합 점수 계산 (논문식)
-        
+        Calculate comprehensive score for each token using ACE method (paper-style)
+
         SACE(ti) = Hi × amax(i) × si
-        
+
         where:
-        - Hi: 토큰의 uncertainty (entropy, 논문식)
-        - amax(i): 토큰의 significance (attention weight)
-        - si: 토큰의 semantic contribution (0 or 1, stopwords 필터)
-        
+        - Hi: Token uncertainty (entropy, paper-style)
+        - amax(i): Token significance (attention weight)
+        - si: Token semantic contribution (0 or 1, stopwords filter)
+
         Returns:
             {token_idx: {'ace_score', 'entropy', 'attention', 'semantic'}}
         """
@@ -313,31 +313,31 @@ class AdaptiveRetrievalStrategy:
             doc = self.analyzer.nlp(text)
         
         weights = self.analyzer.clip_token_weights_for_spacy(text, doc)
-        
-        # spaCy의 stopwords 사용
+
+        # Use spaCy's stopwords
         from spacy.lang.en.stop_words import STOP_WORDS
-        
+
         token_scores = {}
-        
+
         for t in doc:
-            # Semantic contribution (si) - 구체성 점수 통합
-            # 콘텐츠 토큰만 (전치사 제거 - 너무 일반적이어서 방해됨)
+            # Semantic contribution (si) - integrate specificity score
+            # Content tokens only (exclude prepositions - too general and interfere)
             is_content = t.pos_ in ["NOUN", "VERB", "ADJ", "PROPN", "NUM"]
             base_si = 1.0 if is_content else 0.0
-            
-            # 구체성 점수 적용 (0.5 ~ 2.0, Concreteness Dataset 기반)
+
+            # Apply specificity score (0.5 ~ 2.0, based on Concreteness Dataset)
             specificity_multiplier = get_specificity_score(t.text)
             si = base_si * specificity_multiplier
-            
+
             # Attention weight (amax(i))
-            # CLIP attention weight를 significance로 사용
+            # Use CLIP attention weight as significance
             amax_i = weights.get(t.i, 0.0)
-            
-            # Entropy 계산 (uncertainty, Hi)
-            w = min(0.9999, max(0.0001, amax_i))  # 수치 안정성
+
+            # Calculate entropy (uncertainty, Hi)
+            w = min(0.9999, max(0.0001, amax_i))  # Numerical stability
             Hi = -(w * np.log(w) + (1-w) * np.log(1-w))
-            
-            # ACE 종합 점수 (논문식: Hi × amax × si) - 구체성 점수 포함
+
+            # ACE comprehensive score (paper-style: Hi × amax × si) - includes specificity score
             ace_score = Hi * amax_i * si
             
             token_scores[t.i] = {
@@ -358,36 +358,36 @@ class AdaptiveRetrievalStrategy:
         doc: Optional[spacy.tokens.Doc] = None
     ) -> List[Tuple[str, float, str, int, Tuple[int, int]]]:
         """
-        ACE 점수가 θ 이상인 중요 토큰 추출 (spaCy 인덱스 및 char offset 포함)
-        
+        Extract important tokens with ACE score >= θ (includes spaCy index and char offset)
+
         Returns:
-            [(token_text, ace_score, pos_tag, spacy_idx, (char_start, char_end)), ...] 
+            [(token_text, ace_score, pos_tag, spacy_idx, (char_start, char_end)), ...]
             sorted by ACE score (descending)
         """
         if doc is None:
             doc = self.analyzer.nlp(text)
         
-        # ACE 점수 계산
+        # Calculate ACE scores
         token_scores = self.compute_ace_scores(text, doc)
-        
-        # θ 이상인 토큰만 선택 (논문식: 동일한 임계값 사용)
+
+        # Select tokens with ACE score >= θ (paper-style: use same threshold)
         key_tokens = []
         for idx, score_info in token_scores.items():
             if score_info['ace_score'] >= self.ace_threshold:
-                # spaCy 토큰 인덱스와 char offset 추가
+                # Add spaCy token index and char offset
                 token = doc[idx]
                 key_tokens.append((
                     score_info['token_text'],
                     score_info['ace_score'],
                     score_info['pos'],
-                    idx,  # spaCy 토큰 인덱스
+                    idx,  # spaCy token index
                     (token.idx, token.idx + len(token.text))  # char offset (start, end)
                 ))
-        
-        # ACE 점수 내림차순 정렬
+
+        # Sort by ACE score (descending)
         key_tokens.sort(key=lambda x: x[1], reverse=True)
-        
-        # 동적 제한: 쿼리 길이의 절반, 최대 max_key_tokens
+
+        # Dynamic limit: half of query length, maximum max_key_tokens
         total_tokens = len(doc)
         dynamic_limit = min(self.max_key_tokens, max(1, total_tokens // 2))
         
@@ -399,33 +399,33 @@ class AdaptiveRetrievalStrategy:
         verbose: bool = False
     ) -> Dict:
         """
-        ACE 기반 쿼리 분석 및 전략 결정
-        
-        1. 각 토큰의 ACE 점수 계산: S(ti) = Hi × amax(i) × si
-        2. 최대 ACE 점수가 임계값을 넘으면 weighted 전략 사용
-        3. 중요 토큰(ACE 점수 높은 토큰) 반환
-        
+        ACE-based query analysis and strategy decision
+
+        1. Calculate ACE score for each token: S(ti) = Hi × amax(i) × si
+        2. Use weighted strategy if max ACE score exceeds threshold
+        3. Return important tokens (tokens with high ACE scores)
+
         Returns:
             {
                 'original_query': str,
-                'strategy': str,  # "weighted" or "global" (ACE 점수로 결정)
-                'reconstructed_query': str,  # 원문 유지
+                'strategy': str,  # "weighted" or "global" (determined by ACE score)
+                'reconstructed_query': str,  # Original text preserved
                 'key_tokens': List[Tuple],  # (token, ace_score, pos)
                 'metrics': Dict,
-                'max_ace_score': float,  # 최대 ACE 점수
-                'mean_ace_score': float  # 평균 ACE 점수
+                'max_ace_score': float,  # Maximum ACE score
+                'mean_ace_score': float  # Mean ACE score
             }
         """
         doc = self.analyzer.nlp(text)
-        
-        # ACE 점수 계산
+
+        # Calculate ACE scores
         token_scores = self.compute_ace_scores(text, doc)
-        
-        # 중요 토큰 추출 (ACE 점수 기반)
+
+        # Extract important tokens (based on ACE scores)
         key_tokens = self.extract_key_tokens(text, doc)
-        
-        # ACE 점수로 전략 결정
-        # 최대 ACE 점수가 임계값을 넘으면 weighted 전략 사용
+
+        # Determine strategy based on ACE scores
+        # Use weighted strategy if max ACE score exceeds threshold
         ace_scores = [s['ace_score'] for s in token_scores.values() if s['ace_score'] > 0]
         
         if ace_scores:
@@ -435,13 +435,13 @@ class AdaptiveRetrievalStrategy:
             max_ace_score = 0.0
             mean_ace_score = 0.0
         
-        # 전략 결정: any-token trigger (논문식 단순 게이팅)
-        # max_ace_score >= threshold이면 weighted, 아니면 global
+        # Strategy decision: any-token trigger (paper-style simple gating)
+        # If max_ace_score >= threshold, use weighted; otherwise, global
         actual_strategy = "weighted" if (max_ace_score >= self.ace_threshold) else "global"
-        
-        # 폴백: weighted로 결정됐는데 key_tokens가 비어있으면 최대 ACE 점수 토큰 1개 추가
+
+        # Fallback: if decided as weighted but key_tokens is empty, add 1 token with max ACE score
         if actual_strategy == "weighted" and len(key_tokens) == 0:
-            # token_scores에서 ace_score 최대 토큰 찾기
+            # Find token with max ace_score from token_scores
             max_token_idx = max(token_scores.items(), key=lambda x: x[1]['ace_score'])[0]
             max_token_info = token_scores[max_token_idx]
             token = doc[max_token_idx]
@@ -456,7 +456,7 @@ class AdaptiveRetrievalStrategy:
         result = {
             'original_query': text,
             'strategy': actual_strategy,
-            'reconstructed_query': text,  # 원문 유지
+            'reconstructed_query': text,  # Preserve original text
             'key_tokens': key_tokens,
             'max_ace_score': float(max_ace_score),
             'mean_ace_score': float(mean_ace_score),
@@ -473,15 +473,15 @@ class AdaptiveRetrievalStrategy:
             print(f"  Strategy: {actual_strategy.upper()} ({'Threshold exceeded' if actual_strategy == 'weighted' else 'Below threshold'})")
             
             if key_tokens:
-                print(f"\nKey Tokens ({len(key_tokens)}개, by ACE score):")
+                print(f"\nKey Tokens ({len(key_tokens)} tokens, by ACE score):")
                 for token, ace_score, pos, spacy_idx, (char_start, char_end) in key_tokens:
-                    # 해당 토큰의 상세 정보 찾기
+                    # Find detailed information for this token
                     for idx, score_info in token_scores.items():
                         if score_info['token_text'] == token and idx == spacy_idx:
                             print(f"  - {token:15s} | ACE={ace_score:.6f} | H={score_info['entropy']:.3f} × a={score_info['attention']:.3f} × s={score_info['semantic']:.2f} (spec={score_info['specificity']:.1f}) | {pos} | idx={spacy_idx} | chars=[{char_start}:{char_end}]")
                             break
             else:
-                print(f"\nKey Tokens: (없음)")
+                print(f"\nKey Tokens: (none)")
             print(f"{'='*60}\n")
         
         return result
@@ -492,28 +492,28 @@ class AdaptiveRetrievalStrategy:
         verbose: bool = False
     ) -> List[Dict]:
         """
-        ACE 기반 쿼리 배치 분석 및 전략 결정
-        
+        ACE-based batch query analysis and strategy decision
+
         Args:
-            texts: 쿼리 텍스트 리스트
-            verbose: 상세 출력 여부
-            
+            texts: List of query texts
+            verbose: Whether to output detailed information
+
         Returns:
-            각 쿼리의 분석 결과 리스트
+            List of analysis results for each query
         """
         results = []
-        
-        # SpaCy pipe를 사용해 배치로 토큰화
+
+        # Tokenize in batch using SpaCy pipe
         docs = list(self.analyzer.nlp.pipe(texts, batch_size=len(texts)))
-        
+
         for text, doc in zip(texts, docs):
-            # ACE 점수 계산
+            # Calculate ACE scores
             token_scores = self.compute_ace_scores(text, doc)
-            
-            # 중요 토큰 추출 (ACE 점수 기반)
+
+            # Extract important tokens (based on ACE scores)
             key_tokens = self.extract_key_tokens(text, doc)
-            
-            # ACE 점수로 전략 결정
+
+            # Determine strategy based on ACE scores
             ace_scores = [s['ace_score'] for s in token_scores.values() if s['ace_score'] > 0]
             
             if ace_scores:
@@ -523,10 +523,10 @@ class AdaptiveRetrievalStrategy:
                 max_ace_score = 0.0
                 mean_ace_score = 0.0
             
-            # 전략 결정: any-token trigger
+            # Strategy decision: any-token trigger
             actual_strategy = "weighted" if (max_ace_score >= self.ace_threshold) else "global"
-            
-            # 폴백: weighted로 결정됐는데 key_tokens가 비어있으면 최대 ACE 점수 토큰 1개 추가
+
+            # Fallback: if decided as weighted but key_tokens is empty, add 1 token with max ACE score
             if actual_strategy == "weighted" and len(key_tokens) == 0:
                 max_token_idx = max(token_scores.items(), key=lambda x: x[1]['ace_score'])[0]
                 max_token_info = token_scores[max_token_idx]
@@ -561,20 +561,20 @@ def create_adaptive_retrieval_strategy(
     max_key_tokens: int = 5,
 ) -> AdaptiveRetrievalStrategy:
     """
-    ACE 기반 Adaptive Retrieval Strategy 인스턴스 생성 (논문식)
-    
+    Create ACE-based Adaptive Retrieval Strategy instance (paper-style)
+
     Args:
-        clip_model_name: CLIP 모델명
-        device: 디바이스
-        ace_threshold: θ (ACE 임계값, 전략 결정 + 토큰 선택)
-        max_key_tokens: 최대 키워드 개수 (실용적 안전장치)
-    
+        clip_model_name: CLIP model name
+        device: Device
+        ace_threshold: θ (ACE threshold, used for strategy decision + token selection)
+        max_key_tokens: Maximum number of keywords (practical safety limit)
+
     Note:
-        SACE(ti) = Hi × amax(i) × si (논문식, 고정)
+        SACE(ti) = Hi × amax(i) × si (paper-style, fixed)
     """
     analyzer = CLIPAttentionAnalyzer(
         model_name=clip_model_name,
-        top_layers=1,  # 마지막 레이어만 사용
+        top_layers=1,  # Use only the last layer
         device=device
     )
     

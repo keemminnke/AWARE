@@ -328,8 +328,8 @@ class BLIPFastRetriever:
     """
     Fast BLIP retrieval using precomputed image embeddings.
 
-    이미지 임베딩은 미리 계산되어 있고, 텍스트만 실시간 인코딩.
-    FAISS로 초고속 검색 가능!
+    Image embeddings are pre-computed and only text is encoded in real-time.
+    Ultra-fast search with FAISS!
     """
 
     def __init__(
@@ -476,9 +476,9 @@ class BLIPFastRetriever:
         Fast BLIP search using precomputed embeddings.
 
         Args:
-            text_query: 텍스트 쿼리
-            k: 검색할 이미지 개수
-            candidate_paths: 검색 대상 경로 리스트 (None이면 전체 검색)
+            text_query: Text query
+            k: Number of images to search
+            candidate_paths: List of target paths (None for full search)
 
         Returns:
             List of (image_path, score) sorted by score
@@ -605,14 +605,14 @@ def re_rank_blip_fast(
     """
     Fast BLIP re-ranking using precomputed embeddings.
 
-    이 함수는 re_rank_blip_ultrafast()와 동일한 인터페이스지만
-    미리 계산된 임베딩을 사용해서 10-20배 빠릅니다!
+    This function has the same interface as re_rank_blip_ultrafast() but
+    is 10-20x faster by using pre-computed embeddings!
 
     Args:
-        text_query: 텍스트 쿼리
-        image_paths: 재정렬할 이미지 경로 리스트
-        top_k: 반환할 상위 개수
-        data_dir: 임베딩 파일이 있는 디렉토리
+        text_query: Text query
+        image_paths: List of image paths to re-rank
+        top_k: Number of top results to return
+        data_dir: Directory containing embedding files
 
     Returns:
         List of (image_path, score) sorted by score descending

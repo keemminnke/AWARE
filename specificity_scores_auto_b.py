@@ -1,7 +1,7 @@
 """
-Option B: Brysbaert Concreteness Dataset 기반 구체성 점수 시스템
-- 40,000+ 영어 단어의 인간 평가 concreteness 점수 (1~5)
-- 4,000+ 참가자의 평가를 평균한 신뢰도 높은 데이터
+Option B: Brysbaert Concreteness Dataset-based concreteness score system
+- Human-evaluated concreteness scores (1-5) for 40,000+ English words
+- High-reliability data averaged from 4,000+ participant ratings
 """
 
 import pandas as pd
@@ -11,18 +11,18 @@ import os
 
 
 class ConcretenessDatasetScorer:
-    """Brysbaert et al. (2014) Concreteness Dataset 기반 구체성 점수"""
+    """Brysbaert et al. (2014) Concreteness Dataset-based concreteness score"""
 
     def __init__(self, dataset_path: str = "Concreteness_ratings_Brysbaert_et_al_BRM.txt"):
         """
         Args:
-            dataset_path: Concreteness ratings 파일 경로
+            dataset_path: Path to Concreteness ratings file
         """
         self.cache: Dict[str, float] = {}
         self.concreteness: Dict[str, float] = {}
         self.dataset_loaded = False
 
-        # 데이터셋 로드
+        # Load dataset
         if os.path.exists(dataset_path):
             self._load_dataset(dataset_path)
         else:
@@ -30,17 +30,17 @@ class ConcretenessDatasetScorer:
             print("Falling back to word frequency method")
 
     def _load_dataset(self, path: str):
-        """Concreteness dataset 로드"""
+        """Load Concreteness dataset"""
         try:
-            # TSV 형식으로 로드
+            # Load as TSV format
             df = pd.read_csv(path, sep='\t', encoding='utf-8')
 
-            # Word와 Conc.M (concreteness mean) 컬럼 사용
+            # Use Word and Conc.M (concreteness mean) columns
             if 'Word' not in df.columns or 'Conc.M' not in df.columns:
                 print(f"Warning: Invalid dataset format")
                 return
 
-            # 소문자로 변환하여 딕셔너리 생성
+            # Create dictionary with lowercase conversion
             self.concreteness = dict(zip(
                 df['Word'].str.lower(),
                 df['Conc.M']
@@ -49,7 +49,7 @@ class ConcretenessDatasetScorer:
             self.dataset_loaded = True
             print(f"Loaded {len(self.concreteness)} concreteness ratings from dataset")
 
-            # 통계 출력
+            # Display statistics
             conc_values = list(self.concreteness.values())
             print(f"  Mean: {sum(conc_values)/len(conc_values):.2f}")
             print(f"  Min: {min(conc_values):.2f}, Max: {max(conc_values):.2f}")
@@ -61,16 +61,16 @@ class ConcretenessDatasetScorer:
 
     def get_concreteness_score(self, word: str) -> float:
         """
-        Concreteness dataset에서 점수 조회
+        Look up score from Concreteness dataset
 
-        Concreteness 점수 (1~5):
-        - 1.0: 매우 추상적 (idea, freedom, love)
-        - 2.5: 중간 (situation, problem, time)
-        - 4.0: 구체적 (car, house, table)
-        - 5.0: 매우 구체적 (motorcycle, banana, helmet)
+        Concreteness score (1-5):
+        - 1.0: Very abstract (idea, freedom, love)
+        - 2.5: Medium (situation, problem, time)
+        - 4.0: Concrete (car, house, table)
+        - 5.0: Very concrete (motorcycle, banana, helmet)
 
         Returns:
-            None if not found, else concreteness score (1~5)
+            None if not found, else concreteness score (1-5)
         """
         if not self.dataset_loaded:
             return None
@@ -80,10 +80,10 @@ class ConcretenessDatasetScorer:
 
     def get_frequency_fallback(self, word: str) -> float:
         """
-        Word frequency 기반 fallback (dataset에 없을 때)
+        Word frequency-based fallback (when not in dataset)
 
         Returns:
-            0.5~2.0 범위의 구체성 점수
+            Concreteness score in range 0.5-2.0
         """
         word_lower = word.lower()
         freq = word_frequency(word_lower, 'en')
@@ -94,7 +94,7 @@ class ConcretenessDatasetScorer:
         import math
         log_freq = math.log10(freq)
 
-        # log_freq를 0.5~2.0으로 매핑
+        # Map log_freq to 0.5-2.0 range
         if log_freq >= -2:
             return 0.5
         elif log_freq >= -6:
@@ -106,62 +106,62 @@ class ConcretenessDatasetScorer:
 
     def get_score(self, word: str, pos: str = None) -> float:
         """
-        구체성 점수 계산
+        Calculate concreteness score
 
         Args:
-            word: 단어
-            pos: POS tag (optional, 현재 미사용)
+            word: Word
+            pos: POS tag (optional, currently unused)
 
         Returns:
-            0.5~2.0 범위의 구체성 점수
+            Concreteness score in range 0.5-2.0
         """
-        # 캐시 확인
+        # Check cache
         if word in self.cache:
             return self.cache[word]
 
-        score = 1.0  # 기본값
+        score = 1.0  # Default value
 
-        # 1. Concreteness dataset 우선
+        # 1. Concreteness dataset priority
         conc_score = self.get_concreteness_score(word)
 
         if conc_score is not None:
-            # Concreteness (1~5)를 Specificity (0.5~2.0)로 변환
-            # 1.0 -> 0.5 (매우 추상적)
-            # 3.0 -> 1.25 (중간)
-            # 5.0 -> 2.0 (매우 구체적)
+            # Convert Concreteness (1-5) to Specificity (0.5-2.0)
+            # 1.0 -> 0.5 (very abstract)
+            # 3.0 -> 1.25 (medium)
+            # 5.0 -> 2.0 (very concrete)
             score = 0.5 + (conc_score - 1.0) * 0.375
         else:
-            # 2. Dataset에 없으면 frequency fallback
+            # 2. Frequency fallback if not in dataset
             score = self.get_frequency_fallback(word)
 
-        # 캐시 저장
+        # Store in cache
         self.cache[word] = score
         return score
 
     def get_scores_batch(self, words: list) -> Dict[str, float]:
-        """배치로 여러 단어의 점수 계산"""
+        """Calculate scores for multiple words in batch"""
         return {word: self.get_score(word) for word in words}
 
     def get_stats(self):
-        """통계 정보 출력"""
+        """Display statistics"""
         print(f"Dataset loaded: {self.dataset_loaded}")
         print(f"Total words in dataset: {len(self.concreteness)}")
         print(f"Cache size: {len(self.cache)}")
 
 
-# 전역 인스턴스
+# Global instance
 _SCORER_B = ConcretenessDatasetScorer()
 
 
 def get_specificity_score(word: str, pos: str = None) -> float:
     """
-    호환성 함수 (기존 코드와 동일한 인터페이스)
+    Compatibility function (same interface as existing code)
 
     Args:
-        word: 단어
-        pos: POS tag (현재 미사용, 호환성 유지용)
+        word: Word
+        pos: POS tag (currently unused, for compatibility)
 
     Returns:
-        0.5~2.0 범위의 구체성 점수
+        Concreteness score in range 0.5-2.0
     """
     return _SCORER_B.get_score(word, pos)
