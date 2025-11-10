@@ -21,8 +21,8 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
     def __init__(
         self,
         data_path: str = "data",
-        # RIND 논문식 단일 파라미터
-        rind_threshold: float = 0.0387,  # θ: RIND 임계값 (~30% weighted)
+        # ACE 논문식 단일 파라미터
+        ace_threshold: float = 0.0387,  # θ: ACE 임계값 (~30% weighted)
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
         # GPU 제어 파라미터
         gpu_memory_fraction: float = 1.0,
@@ -37,14 +37,14 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
         self.gpu_memory_fraction = gpu_memory_fraction
         self.use_fp16 = use_fp16
 
-        # RIND 기반 Adaptive Retrieval 전략 초기화 (논문식)
-        print("Initializing RIND-based Adaptive Retrieval Strategy (paper-style)...")
+        # ACE 기반 Adaptive Retrieval 전략 초기화 (논문식)
+        print("Initializing ACE-based Adaptive Retrieval Strategy (paper-style)...")
         self.adaptive_strategy = create_adaptive_retrieval_strategy(
             clip_model_name="openai/clip-vit-large-patch14-336",
             device=device,
-            rind_threshold=rind_threshold,
+            ace_threshold=ace_threshold,
         )
-        print(f"RIND Strategy initialized! (θ={rind_threshold:.6f}, SRIND=Hi×amax×si)")
+        print(f"ACE Strategy initialized! (θ={ace_threshold:.6f}, SACE=Hi×amax×si)")
 
         # CLIP Tokenizer 초기화 (한번만, offset mapping 지원)
         print("Loading CLIP tokenizer for token mapping...")
@@ -159,18 +159,18 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
 
             return retrieved_paths, scores, strategy_info
 
-        # 1. 쿼리 분석 - RIND 기반 전략 결정
+        # 1. 쿼리 분석 - ACE 기반 전략 결정
         analysis = self.adaptive_strategy.process_query(question, verbose=verbose)
 
-        # 2. RIND 전략에 따라 분기
-        rind_strategy = analysis["strategy"]  # "weighted" or "global"
+        # 2. ACE 전략에 따라 분기
+        ace_strategy = analysis["strategy"]  # "weighted" or "global"
         key_tokens = analysis["key_tokens"]  # [(token, weight, pos), ...]
 
-        # RIND가 global을 선택하거나 중요 토큰이 없으면 원래 encode_text() 사용
-        if rind_strategy == "global" or len(key_tokens) == 0:
+        # ACE가 global을 선택하거나 중요 토큰이 없으면 원래 encode_text() 사용
+        if ace_strategy == "global" or len(key_tokens) == 0:
             if verbose:
                 print(
-                    f"-> Using GLOBAL search (RIND strategy: {rind_strategy}, key_tokens: {len(key_tokens)})"
+                    f"-> Using GLOBAL search (ACE strategy: {ace_strategy}, key_tokens: {len(key_tokens)})"
                 )
 
             # 사전 후보 제한: dataset/split 기준으로 인덱스를 제한하여 검색
@@ -209,10 +209,10 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                 "original_query": question,
                 "reconstructed_query": question,
                 "key_tokens": key_tokens,
-                "max_rind_score": analysis.get("max_rind_score", 0.0),
-                "mean_rind_score": analysis.get("mean_rind_score", 0.0),
-                "rind_threshold": analysis.get(
-                    "rind_threshold", self.adaptive_strategy.rind_threshold
+                "max_ace_score": analysis.get("max_ace_score", 0.0),
+                "mean_ace_score": analysis.get("mean_ace_score", 0.0),
+                "ace_threshold": analysis.get(
+                    "ace_threshold", self.adaptive_strategy.ace_threshold
                 ),
                 "important_token_indices": [],
                 "boost_factor": boost_factor,
@@ -223,7 +223,7 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
 
         # 3. Weighted 전략: spaCy → CLIP 토큰 매핑 (offset 기반)
         if verbose:
-            print(f"-> Using WEIGHTED query embedding (RIND strategy: weighted)")
+            print(f"-> Using WEIGHTED query embedding (ACE strategy: weighted)")
             print(f"   Original Query: {question}")
             print(f"   Important Tokens: {[t for t, _, _ in key_tokens]}")
 
@@ -305,10 +305,10 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
             "original_query": question,
             "reconstructed_query": question,
             "key_tokens": key_tokens,
-            "max_rind_score": analysis.get("max_rind_score", 0.0),
-            "mean_rind_score": analysis.get("mean_rind_score", 0.0),
-            "rind_threshold": analysis.get(
-                "rind_threshold", self.adaptive_strategy.rind_threshold
+            "max_ace_score": analysis.get("max_ace_score", 0.0),
+            "mean_ace_score": analysis.get("mean_ace_score", 0.0),
+            "ace_threshold": analysis.get(
+                "ace_threshold", self.adaptive_strategy.ace_threshold
             ),
             "important_token_indices": important_token_indices,
             "boost_factor": boost_factor,
@@ -603,10 +603,10 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                     "original_query": question,
                     "reconstructed_query": question,
                     "key_tokens": analysis["key_tokens"],
-                    "max_rind_score": analysis.get("max_rind_score", 0.0),
-                    "mean_rind_score": analysis.get("mean_rind_score", 0.0),
-                    "rind_threshold": analysis.get(
-                        "rind_threshold", self.adaptive_strategy.rind_threshold
+                    "max_ace_score": analysis.get("max_ace_score", 0.0),
+                    "mean_ace_score": analysis.get("mean_ace_score", 0.0),
+                    "ace_threshold": analysis.get(
+                        "ace_threshold", self.adaptive_strategy.ace_threshold
                     ),
                     "important_token_indices": [],
                     "boost_factor": boost_factor,
@@ -706,10 +706,10 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                         "original_query": meta["question"],
                         "reconstructed_query": meta["question"],
                         "key_tokens": meta["key_tokens"],
-                        "max_rind_score": meta["analysis"].get("max_rind_score", 0.0),
-                        "mean_rind_score": meta["analysis"].get("mean_rind_score", 0.0),
-                        "rind_threshold": meta["analysis"].get(
-                            "rind_threshold", self.adaptive_strategy.rind_threshold
+                        "max_ace_score": meta["analysis"].get("max_ace_score", 0.0),
+                        "mean_ace_score": meta["analysis"].get("mean_ace_score", 0.0),
+                        "ace_threshold": meta["analysis"].get(
+                            "ace_threshold", self.adaptive_strategy.ace_threshold
                         ),
                         "important_token_indices": meta["important_token_indices"],
                         "boost_factor": boost_factor,
@@ -731,10 +731,10 @@ class AdaptiveRetrievalSystem(RetrievalSystem):
                         "original_query": meta["question"],
                         "reconstructed_query": meta["question"],
                         "key_tokens": meta["key_tokens"],
-                        "max_rind_score": meta["analysis"].get("max_rind_score", 0.0),
-                        "mean_rind_score": meta["analysis"].get("mean_rind_score", 0.0),
-                        "rind_threshold": meta["analysis"].get(
-                            "rind_threshold", self.adaptive_strategy.rind_threshold
+                        "max_ace_score": meta["analysis"].get("max_ace_score", 0.0),
+                        "mean_ace_score": meta["analysis"].get("mean_ace_score", 0.0),
+                        "ace_threshold": meta["analysis"].get(
+                            "ace_threshold", self.adaptive_strategy.ace_threshold
                         ),
                         "important_token_indices": meta["important_token_indices"],
                         "boost_factor": boost_factor,

@@ -40,12 +40,12 @@ DATASET_AUTO_SPLIT = {
 # 데이터셋별 최적 하이퍼파라미터 (Sequential Tuning 결과)
 DATASET_OPTIMAL_PARAMS = {
     "mscoco2014_karpathy": {
-        "rind_threshold": 0.03,
+        "ace_threshold": 0.03,
         "boost_factor": 1.0,
         "blend_alpha": 0.2,
     },
     "flickr_1k_test": {
-        "rind_threshold": 0.04,
+        "ace_threshold": 0.04,
         "boost_factor": 1.0,
         "blend_alpha": 0.3,
     },
@@ -204,9 +204,9 @@ def process_batch(
                 "gt_image": query_data["img_path"],
                 "dataset": query_data.get("dataset", ""),
                 "strategy": info["strategy"],
-                "max_rind_score": info.get("max_rind_score", 0.0),
-                "mean_rind_score": info.get("mean_rind_score", 0.0),
-                "rind_threshold": info.get("rind_threshold", 0.0),
+                "max_ace_score": info.get("max_ace_score", 0.0),
+                "mean_ace_score": info.get("mean_ace_score", 0.0),
+                "ace_threshold": info.get("ace_threshold", 0.0),
                 "key_tokens": (
                     str([t[0] for t in info.get("key_tokens", [])])
                     if info.get("key_tokens")
@@ -286,7 +286,7 @@ def test_adaptive_search(args, split_image_paths=None):
     print(f"\n[1] 시스템 초기화...")
     system = AdaptiveRetrievalSystem(
         data_path=args.data_path,
-        rind_threshold=args.rind_threshold,
+        ace_threshold=args.ace_threshold,
         gpu_memory_fraction=args.gpu_memory_fraction,
         use_fp16=args.use_fp16,
     )
@@ -531,11 +531,11 @@ def test_adaptive_search(args, split_image_paths=None):
                     print(f"\n전략: {info['strategy'].upper()} (Standard)")
 
                 if not args.verbose and info.get("adaptive_enabled", True):
-                    if info.get("max_rind_score") is not None:
-                        print(f"RIND 분석:")
-                        print(f"  - Max RIND Score: {info['max_rind_score']:.6f}")
+                    if info.get("max_ace_score") is not None:
+                        print(f"ACE 분석:")
+                        print(f"  - Max ACE Score: {info['max_ace_score']:.6f}")
                         print(
-                            f"  - Threshold: {info.get('rind_threshold', 0.0387):.6f}"
+                            f"  - Threshold: {info.get('ace_threshold', 0.0387):.6f}"
                         )
 
                 if info["strategy"] == "weighted":
@@ -691,7 +691,7 @@ def test_adaptive_search(args, split_image_paths=None):
                 "dataset": args.dataset,
                 "total_queries": len(query_logs),
                 "use_adaptive": args.use_adaptive,
-                "rind_threshold": args.rind_threshold,
+                "ace_threshold": args.ace_threshold,
                 "boost_factor": args.boost_factor,
                 "blend_alpha": args.blend_alpha,
             },
@@ -798,12 +798,12 @@ def main():
         action="store_true",
         help="FP16 (Mixed Precision) 사용 - 메모리 50%% 절감, 약간의 정확도 손실",
     )
-    # RIND 논문식 단일 파라미터
+    # ACE 논문식 단일 파라미터
     parser.add_argument(
-        "--rind_threshold",
+        "--ace_threshold",
         type=float,
         default=0.0387,  # 이 값은 데이터셋별 최적값으로 자동 대체됨
-        help="θ (RIND 임계값) - 전략 결정 + 토큰 선택에 사용 (default: auto-tuned per dataset)",
+        help="θ (ACE 임계값) - 전략 결정 + 토큰 선택에 사용 (default: auto-tuned per dataset)",
     )
     parser.add_argument(
         "--boost_factor",
@@ -836,15 +836,15 @@ def main():
         if optimal_params:
             # CLI에서 명시적으로 지정하지 않은 경우에만 최적값 적용
             parser_defaults = {
-                'rind_threshold': 0.0387,
+                'ace_threshold': 0.0387,
                 'boost_factor': 1.5,
                 'blend_alpha': 0.2,
             }
 
-            # rind_threshold
-            if args.rind_threshold == parser_defaults['rind_threshold']:
-                args.rind_threshold = optimal_params['rind_threshold']
-                print(f"📊 Using optimal rind_threshold for {display_dataset(args.dataset)}: {args.rind_threshold}")
+            # ace_threshold
+            if args.ace_threshold == parser_defaults['ace_threshold']:
+                args.ace_threshold = optimal_params['ace_threshold']
+                print(f"📊 Using optimal ace_threshold for {display_dataset(args.dataset)}: {args.ace_threshold}")
 
             # boost_factor
             if args.boost_factor == parser_defaults['boost_factor']:

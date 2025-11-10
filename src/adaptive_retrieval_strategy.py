@@ -274,32 +274,32 @@ class CLIPAttentionAnalyzer:
 
 class AdaptiveRetrievalStrategy:
     """
-    RIND 기반 동적 검색 전략 결정 및 가중치 적용
+    ACE 기반 동적 검색 전략 결정 및 가중치 적용
     
-    RIND (Retrieval-Informed Next-token Detection):
+    ACE (Retrieval-Informed Next-token Detection):
     각 토큰에 대해 uncertainty, significance, semantics를 결합한 종합 점수로 평가
     """
     
     def __init__(
         self,
         attention_analyzer: CLIPAttentionAnalyzer,
-        # RIND 논문식 단일 파라미터
-        rind_threshold: float = 0.045,  # θ: RIND 임계값 (전략 결정 + 토큰 선택) - Option B + Fine-tuned
+        # ACE 논문식 단일 파라미터
+        ace_threshold: float = 0.045,  # θ: ACE 임계값 (전략 결정 + 토큰 선택) - Option B + Fine-tuned
         max_key_tokens: int = 5,  # 최대 키워드 개수 (실용적 안전장치)
     ):
         self.analyzer = attention_analyzer
-        self.rind_threshold = rind_threshold
+        self.ace_threshold = ace_threshold
         self.max_key_tokens = max_key_tokens
     
-    def compute_rind_scores(
+    def compute_ace_scores(
         self,
         text: str,
         doc: Optional[spacy.tokens.Doc] = None
     ) -> Dict[int, Dict[str, float]]:
         """
-        RIND 방식으로 각 토큰의 종합 점수 계산 (논문식)
+        ACE 방식으로 각 토큰의 종합 점수 계산 (논문식)
         
-        SRIND(ti) = Hi × amax(i) × si
+        SACE(ti) = Hi × amax(i) × si
         
         where:
         - Hi: 토큰의 uncertainty (entropy, 논문식)
@@ -307,7 +307,7 @@ class AdaptiveRetrievalStrategy:
         - si: 토큰의 semantic contribution (0 or 1, stopwords 필터)
         
         Returns:
-            {token_idx: {'rind_score', 'entropy', 'attention', 'semantic'}}
+            {token_idx: {'ace_score', 'entropy', 'attention', 'semantic'}}
         """
         if doc is None:
             doc = self.analyzer.nlp(text)
@@ -337,11 +337,11 @@ class AdaptiveRetrievalStrategy:
             w = min(0.9999, max(0.0001, amax_i))  # 수치 안정성
             Hi = -(w * np.log(w) + (1-w) * np.log(1-w))
             
-            # RIND 종합 점수 (논문식: Hi × amax × si) - 구체성 점수 포함
-            rind_score = Hi * amax_i * si
+            # ACE 종합 점수 (논문식: Hi × amax × si) - 구체성 점수 포함
+            ace_score = Hi * amax_i * si
             
             token_scores[t.i] = {
-                'rind_score': float(rind_score),
+                'ace_score': float(ace_score),
                 'entropy': float(Hi),
                 'attention': float(amax_i),
                 'semantic': float(si),
@@ -358,33 +358,33 @@ class AdaptiveRetrievalStrategy:
         doc: Optional[spacy.tokens.Doc] = None
     ) -> List[Tuple[str, float, str, int, Tuple[int, int]]]:
         """
-        RIND 점수가 θ 이상인 중요 토큰 추출 (spaCy 인덱스 및 char offset 포함)
+        ACE 점수가 θ 이상인 중요 토큰 추출 (spaCy 인덱스 및 char offset 포함)
         
         Returns:
-            [(token_text, rind_score, pos_tag, spacy_idx, (char_start, char_end)), ...] 
-            sorted by RIND score (descending)
+            [(token_text, ace_score, pos_tag, spacy_idx, (char_start, char_end)), ...] 
+            sorted by ACE score (descending)
         """
         if doc is None:
             doc = self.analyzer.nlp(text)
         
-        # RIND 점수 계산
-        token_scores = self.compute_rind_scores(text, doc)
+        # ACE 점수 계산
+        token_scores = self.compute_ace_scores(text, doc)
         
         # θ 이상인 토큰만 선택 (논문식: 동일한 임계값 사용)
         key_tokens = []
         for idx, score_info in token_scores.items():
-            if score_info['rind_score'] >= self.rind_threshold:
+            if score_info['ace_score'] >= self.ace_threshold:
                 # spaCy 토큰 인덱스와 char offset 추가
                 token = doc[idx]
                 key_tokens.append((
                     score_info['token_text'],
-                    score_info['rind_score'],
+                    score_info['ace_score'],
                     score_info['pos'],
                     idx,  # spaCy 토큰 인덱스
                     (token.idx, token.idx + len(token.text))  # char offset (start, end)
                 ))
         
-        # RIND 점수 내림차순 정렬
+        # ACE 점수 내림차순 정렬
         key_tokens.sort(key=lambda x: x[1], reverse=True)
         
         # 동적 제한: 쿼리 길이의 절반, 최대 max_key_tokens
@@ -399,55 +399,55 @@ class AdaptiveRetrievalStrategy:
         verbose: bool = False
     ) -> Dict:
         """
-        RIND 기반 쿼리 분석 및 전략 결정
+        ACE 기반 쿼리 분석 및 전략 결정
         
-        1. 각 토큰의 RIND 점수 계산: S(ti) = Hi × amax(i) × si
-        2. 최대 RIND 점수가 임계값을 넘으면 weighted 전략 사용
-        3. 중요 토큰(RIND 점수 높은 토큰) 반환
+        1. 각 토큰의 ACE 점수 계산: S(ti) = Hi × amax(i) × si
+        2. 최대 ACE 점수가 임계값을 넘으면 weighted 전략 사용
+        3. 중요 토큰(ACE 점수 높은 토큰) 반환
         
         Returns:
             {
                 'original_query': str,
-                'strategy': str,  # "weighted" or "global" (RIND 점수로 결정)
+                'strategy': str,  # "weighted" or "global" (ACE 점수로 결정)
                 'reconstructed_query': str,  # 원문 유지
-                'key_tokens': List[Tuple],  # (token, rind_score, pos)
+                'key_tokens': List[Tuple],  # (token, ace_score, pos)
                 'metrics': Dict,
-                'max_rind_score': float,  # 최대 RIND 점수
-                'mean_rind_score': float  # 평균 RIND 점수
+                'max_ace_score': float,  # 최대 ACE 점수
+                'mean_ace_score': float  # 평균 ACE 점수
             }
         """
         doc = self.analyzer.nlp(text)
         
-        # RIND 점수 계산
-        token_scores = self.compute_rind_scores(text, doc)
+        # ACE 점수 계산
+        token_scores = self.compute_ace_scores(text, doc)
         
-        # 중요 토큰 추출 (RIND 점수 기반)
+        # 중요 토큰 추출 (ACE 점수 기반)
         key_tokens = self.extract_key_tokens(text, doc)
         
-        # RIND 점수로 전략 결정
-        # 최대 RIND 점수가 임계값을 넘으면 weighted 전략 사용
-        rind_scores = [s['rind_score'] for s in token_scores.values() if s['rind_score'] > 0]
+        # ACE 점수로 전략 결정
+        # 최대 ACE 점수가 임계값을 넘으면 weighted 전략 사용
+        ace_scores = [s['ace_score'] for s in token_scores.values() if s['ace_score'] > 0]
         
-        if rind_scores:
-            max_rind_score = max(rind_scores)
-            mean_rind_score = np.mean(rind_scores)
+        if ace_scores:
+            max_ace_score = max(ace_scores)
+            mean_ace_score = np.mean(ace_scores)
         else:
-            max_rind_score = 0.0
-            mean_rind_score = 0.0
+            max_ace_score = 0.0
+            mean_ace_score = 0.0
         
         # 전략 결정: any-token trigger (논문식 단순 게이팅)
-        # max_rind_score >= threshold이면 weighted, 아니면 global
-        actual_strategy = "weighted" if (max_rind_score >= self.rind_threshold) else "global"
+        # max_ace_score >= threshold이면 weighted, 아니면 global
+        actual_strategy = "weighted" if (max_ace_score >= self.ace_threshold) else "global"
         
-        # 폴백: weighted로 결정됐는데 key_tokens가 비어있으면 최대 RIND 점수 토큰 1개 추가
+        # 폴백: weighted로 결정됐는데 key_tokens가 비어있으면 최대 ACE 점수 토큰 1개 추가
         if actual_strategy == "weighted" and len(key_tokens) == 0:
-            # token_scores에서 rind_score 최대 토큰 찾기
-            max_token_idx = max(token_scores.items(), key=lambda x: x[1]['rind_score'])[0]
+            # token_scores에서 ace_score 최대 토큰 찾기
+            max_token_idx = max(token_scores.items(), key=lambda x: x[1]['ace_score'])[0]
             max_token_info = token_scores[max_token_idx]
             token = doc[max_token_idx]
             key_tokens = [(
                 max_token_info['token_text'],
-                max_token_info['rind_score'],
+                max_token_info['ace_score'],
                 max_token_info['pos'],
                 max_token_idx,
                 (token.idx, token.idx + len(token.text))
@@ -458,27 +458,27 @@ class AdaptiveRetrievalStrategy:
             'strategy': actual_strategy,
             'reconstructed_query': text,  # 원문 유지
             'key_tokens': key_tokens,
-            'max_rind_score': float(max_rind_score),
-            'mean_rind_score': float(mean_rind_score),
-            'rind_threshold': self.rind_threshold
+            'max_ace_score': float(max_ace_score),
+            'mean_ace_score': float(mean_ace_score),
+            'ace_threshold': self.ace_threshold
         }
         
         if verbose:
             print(f"\n{'='*60}")
             print(f"Original Query: {text}")
-            print(f"\nRIND Analysis:")
-            print(f"  Max RIND Score:  {max_rind_score:.6f}")
-            print(f"  Mean RIND Score: {mean_rind_score:.6f}")
-            print(f"  Threshold:       {self.rind_threshold:.6f}")
+            print(f"\nACE Analysis:")
+            print(f"  Max ACE Score:  {max_ace_score:.6f}")
+            print(f"  Mean ACE Score: {mean_ace_score:.6f}")
+            print(f"  Threshold:       {self.ace_threshold:.6f}")
             print(f"  Strategy: {actual_strategy.upper()} ({'Threshold exceeded' if actual_strategy == 'weighted' else 'Below threshold'})")
             
             if key_tokens:
-                print(f"\nKey Tokens ({len(key_tokens)}개, by RIND score):")
-                for token, rind_score, pos, spacy_idx, (char_start, char_end) in key_tokens:
+                print(f"\nKey Tokens ({len(key_tokens)}개, by ACE score):")
+                for token, ace_score, pos, spacy_idx, (char_start, char_end) in key_tokens:
                     # 해당 토큰의 상세 정보 찾기
                     for idx, score_info in token_scores.items():
                         if score_info['token_text'] == token and idx == spacy_idx:
-                            print(f"  - {token:15s} | RIND={rind_score:.6f} | H={score_info['entropy']:.3f} × a={score_info['attention']:.3f} × s={score_info['semantic']:.2f} (spec={score_info['specificity']:.1f}) | {pos} | idx={spacy_idx} | chars=[{char_start}:{char_end}]")
+                            print(f"  - {token:15s} | ACE={ace_score:.6f} | H={score_info['entropy']:.3f} × a={score_info['attention']:.3f} × s={score_info['semantic']:.2f} (spec={score_info['specificity']:.1f}) | {pos} | idx={spacy_idx} | chars=[{char_start}:{char_end}]")
                             break
             else:
                 print(f"\nKey Tokens: (없음)")
@@ -492,7 +492,7 @@ class AdaptiveRetrievalStrategy:
         verbose: bool = False
     ) -> List[Dict]:
         """
-        RIND 기반 쿼리 배치 분석 및 전략 결정
+        ACE 기반 쿼리 배치 분석 및 전략 결정
         
         Args:
             texts: 쿼리 텍스트 리스트
@@ -507,33 +507,33 @@ class AdaptiveRetrievalStrategy:
         docs = list(self.analyzer.nlp.pipe(texts, batch_size=len(texts)))
         
         for text, doc in zip(texts, docs):
-            # RIND 점수 계산
-            token_scores = self.compute_rind_scores(text, doc)
+            # ACE 점수 계산
+            token_scores = self.compute_ace_scores(text, doc)
             
-            # 중요 토큰 추출 (RIND 점수 기반)
+            # 중요 토큰 추출 (ACE 점수 기반)
             key_tokens = self.extract_key_tokens(text, doc)
             
-            # RIND 점수로 전략 결정
-            rind_scores = [s['rind_score'] for s in token_scores.values() if s['rind_score'] > 0]
+            # ACE 점수로 전략 결정
+            ace_scores = [s['ace_score'] for s in token_scores.values() if s['ace_score'] > 0]
             
-            if rind_scores:
-                max_rind_score = max(rind_scores)
-                mean_rind_score = np.mean(rind_scores)
+            if ace_scores:
+                max_ace_score = max(ace_scores)
+                mean_ace_score = np.mean(ace_scores)
             else:
-                max_rind_score = 0.0
-                mean_rind_score = 0.0
+                max_ace_score = 0.0
+                mean_ace_score = 0.0
             
             # 전략 결정: any-token trigger
-            actual_strategy = "weighted" if (max_rind_score >= self.rind_threshold) else "global"
+            actual_strategy = "weighted" if (max_ace_score >= self.ace_threshold) else "global"
             
-            # 폴백: weighted로 결정됐는데 key_tokens가 비어있으면 최대 RIND 점수 토큰 1개 추가
+            # 폴백: weighted로 결정됐는데 key_tokens가 비어있으면 최대 ACE 점수 토큰 1개 추가
             if actual_strategy == "weighted" and len(key_tokens) == 0:
-                max_token_idx = max(token_scores.items(), key=lambda x: x[1]['rind_score'])[0]
+                max_token_idx = max(token_scores.items(), key=lambda x: x[1]['ace_score'])[0]
                 max_token_info = token_scores[max_token_idx]
                 token = doc[max_token_idx]
                 key_tokens = [(
                     max_token_info['token_text'],
-                    max_token_info['rind_score'],
+                    max_token_info['ace_score'],
                     max_token_info['pos'],
                     max_token_idx,
                     (token.idx, token.idx + len(token.text))
@@ -544,9 +544,9 @@ class AdaptiveRetrievalStrategy:
                 'strategy': actual_strategy,
                 'reconstructed_query': text,
                 'key_tokens': key_tokens,
-                'max_rind_score': float(max_rind_score),
-                'mean_rind_score': float(mean_rind_score),
-                'rind_threshold': self.rind_threshold
+                'max_ace_score': float(max_ace_score),
+                'mean_ace_score': float(mean_ace_score),
+                'ace_threshold': self.ace_threshold
             }
             
             results.append(result)
@@ -557,20 +557,20 @@ class AdaptiveRetrievalStrategy:
 def create_adaptive_retrieval_strategy(
     clip_model_name: str = "openai/clip-vit-large-patch14-336",
     device: str = "cuda",
-    rind_threshold: float = 0.005,
+    ace_threshold: float = 0.005,
     max_key_tokens: int = 5,
 ) -> AdaptiveRetrievalStrategy:
     """
-    RIND 기반 Adaptive Retrieval Strategy 인스턴스 생성 (논문식)
+    ACE 기반 Adaptive Retrieval Strategy 인스턴스 생성 (논문식)
     
     Args:
         clip_model_name: CLIP 모델명
         device: 디바이스
-        rind_threshold: θ (RIND 임계값, 전략 결정 + 토큰 선택)
+        ace_threshold: θ (ACE 임계값, 전략 결정 + 토큰 선택)
         max_key_tokens: 최대 키워드 개수 (실용적 안전장치)
     
     Note:
-        SRIND(ti) = Hi × amax(i) × si (논문식, 고정)
+        SACE(ti) = Hi × amax(i) × si (논문식, 고정)
     """
     analyzer = CLIPAttentionAnalyzer(
         model_name=clip_model_name,
@@ -580,7 +580,7 @@ def create_adaptive_retrieval_strategy(
     
     strategy = AdaptiveRetrievalStrategy(
         attention_analyzer=analyzer,
-        rind_threshold=rind_threshold,
+        ace_threshold=ace_threshold,
         max_key_tokens=max_key_tokens,
     )
 
