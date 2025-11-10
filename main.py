@@ -51,6 +51,9 @@ DATASET_OPTIMAL_PARAMS = {
     },
 }
 
+# 평가 지표 계산에 사용할 k 값들
+EVAL_K_VALUES = [1, 5, 10, 20, 30]
+
 
 def canonical_dataset_name(name: Optional[str]) -> Optional[str]:
     if not name:
@@ -71,6 +74,51 @@ def guess_dataset_from_path(path: str) -> str:
     if "flickr" in lower:
         return DATASET_DISPLAY.get("flickr_1k_test", "FLICKR")
     return "UNKNOWN"
+
+
+def update_cumulative_stats(all_metrics, mrr_scores, query_count, args, use_progress_bar, progress_bar=None):
+    """누적 통계 계산 및 출력"""
+    avg_mrr = sum(mrr_scores) / len(mrr_scores) if mrr_scores else 0.0
+
+    if use_progress_bar and progress_bar is not None:
+        avg_r1 = (
+            sum(m["recall@1"] for m in all_metrics) / len(all_metrics)
+            if all_metrics
+            else 0.0
+        )
+        avg_r10 = (
+            sum(m["recall@10"] for m in all_metrics) / len(all_metrics)
+            if all_metrics
+            else 0.0
+        )
+        avg_r30 = (
+            sum(m["recall@30"] for m in all_metrics) / len(all_metrics)
+            if all_metrics
+            else 0.0
+        )
+        progress_bar.set_postfix(
+            {
+                "R@1": f"{avg_r1:.1f}",
+                "R@10": f"{avg_r10:.1f}",
+                "R@30": f"{avg_r30:.1f}",
+                "MRR": f"{avg_mrr:.3f}",
+            }
+        )
+    else:
+        avg_recall = sum(
+            m[f"recall@{args.top_k}"] for m in all_metrics
+        ) / len(all_metrics)
+        avg_ndcg = sum(m[f"ndcg@{args.top_k}"] for m in all_metrics) / len(
+            all_metrics
+        )
+        print(f"\n{'─'*80}")
+        print(
+            f"누적 평균 ({query_count}개): "
+            f"Recall@{args.top_k}={avg_recall:.1f}% | "
+            f"NDCG@{args.top_k}={avg_ndcg:.1f}% | "
+            f"MRR={avg_mrr:.4f}"
+        )
+        print(f"{'─'*80}")
 
 
 def process_batch(
@@ -134,7 +182,7 @@ def process_batch(
         metrics = evaluator.evaluate_single_query(
             retrieved_items=paths,
             relevant_items=[query_data["img_path"]],
-            k_values=[1, 5, 10, 20, 30],
+            k_values=EVAL_K_VALUES,
         )
         all_metrics.append(metrics)
 
@@ -258,7 +306,6 @@ def test_adaptive_search(args, split_image_paths=None):
 
     # 데이터셋 필터링
     if args.dataset:
-        original_count = len(queries)
         queries = [
             q for q in queries if q.get("dataset", "").lower() == args.dataset.lower()
         ]
@@ -278,33 +325,18 @@ def test_adaptive_search(args, split_image_paths=None):
     split_image_paths = None
     auto_split = DATASET_AUTO_SPLIT.get(args.dataset) if args.dataset else None
 
-    # 데이터 로드
-    all_data = system.load_data()
-
     if auto_split:
         # Split 기반 필터링 (MSCOCO의 경우)
         split_image_paths = set()
-        for entry in all_data:
+        for entry in queries:
             if entry.get("split", "").lower() == auto_split.lower():
                 split_image_paths.add(entry["img_path"])
 
         print(
             f"  → '{auto_split}' split 검색 범위: {len(split_image_paths):,}개 이미지"
         )
-    elif args.dataset == "flickr_1k_test":
-        # Flickr의 경우: 데이터셋 기반 필터링 (1,000개 이미지만)
-        split_image_paths = set()
-        for entry in all_data:
-            if entry.get("dataset") == "flickr_1k_test":
-                split_image_paths.add(entry["img_path"])
 
-        print(
-            f"  → Flickr 검색 범위: {len(split_image_paths):,}개 이미지"
-        )
-
-    # 쿼리 필터링 (auto_split이 있는 경우에만)
-    if auto_split:
-        original_count = len(queries)
+        # 쿼리도 split으로 필터링
         queries = [
             q for q in queries if q.get("split", "").lower() == auto_split.lower()
         ]
@@ -313,6 +345,17 @@ def test_adaptive_search(args, split_image_paths=None):
         if len(queries) == 0:
             print(f"\n오류: '{auto_split}' split에 해당하는 쿼리가 없습니다.")
             sys.exit(1)
+
+    elif args.dataset == "flickr_1k_test":
+        # Flickr의 경우: 데이터셋 기반 필터링 (1,000개 이미지만)
+        split_image_paths = set()
+        for entry in queries:
+            if entry.get("dataset") == "flickr_1k_test":
+                split_image_paths.add(entry["img_path"])
+
+        print(
+            f"  → Flickr 검색 범위: {len(split_image_paths):,}개 이미지"
+        )
 
     # Retriever 초기화
     print(f"\n[3] CLIP Retriever 초기화...")
@@ -415,47 +458,7 @@ def test_adaptive_search(args, split_image_paths=None):
             # 누적 통계 (10개마다)
             query_count = batch_start + len(batch_queries)
             if query_count % 10 == 0 or query_count == len(queries_to_test):
-                avg_mrr = sum(mrr_scores) / len(mrr_scores) if mrr_scores else 0.0
-
-                if use_progress_bar:
-                    avg_r1 = (
-                        sum(m["recall@1"] for m in all_metrics) / len(all_metrics)
-                        if all_metrics
-                        else 0.0
-                    )
-                    avg_r10 = (
-                        sum(m["recall@10"] for m in all_metrics) / len(all_metrics)
-                        if all_metrics
-                        else 0.0
-                    )
-                    avg_r30 = (
-                        sum(m["recall@30"] for m in all_metrics) / len(all_metrics)
-                        if all_metrics
-                        else 0.0
-                    )
-                    progress_bar.set_postfix(
-                        {
-                            "R@1": f"{avg_r1:.1f}",
-                            "R@10": f"{avg_r10:.1f}",
-                            "R@30": f"{avg_r30:.1f}",
-                            "MRR": f"{avg_mrr:.3f}",
-                        }
-                    )
-                else:
-                    avg_recall = sum(
-                        m[f"recall@{args.top_k}"] for m in all_metrics
-                    ) / len(all_metrics)
-                    avg_ndcg = sum(m[f"ndcg@{args.top_k}"] for m in all_metrics) / len(
-                        all_metrics
-                    )
-                    print(f"\n{'─'*80}")
-                    print(
-                        f"누적 평균 ({query_count}개): "
-                        f"Recall@{args.top_k}={avg_recall:.1f}% | "
-                        f"NDCG@{args.top_k}={avg_ndcg:.1f}% | "
-                        f"MRR={avg_mrr:.4f}"
-                    )
-                    print(f"{'─'*80}")
+                update_cumulative_stats(all_metrics, mrr_scores, query_count, args, use_progress_bar, progress_bar if use_progress_bar else None)
 
             if use_progress_bar:
                 progress_bar.update(len(batch_queries))
@@ -553,9 +556,8 @@ def test_adaptive_search(args, split_image_paths=None):
 
             # 성능 평가 (여러 k 값에 대해)
             ground_truth = [query_data["img_path"]]
-            k_values = [1, 5, 10, 20, 30]
             query_metrics = evaluator.evaluate_single_query(
-                paths, ground_truth, k_values=k_values
+                paths, ground_truth, k_values=EVAL_K_VALUES
             )
             all_metrics.append(query_metrics)
 
@@ -580,41 +582,7 @@ def test_adaptive_search(args, split_image_paths=None):
 
             # 누적 평균 업데이트 (진행 바 모드에서는 postfix로 표시)
             if query_count % 10 == 0 or query_count == len(queries_to_test):
-                avg_mrr = sum(mrr_scores) / len(mrr_scores)
-
-                if use_progress_bar:
-                    # tqdm postfix 업데이트 (주요 k 값들만)
-                    avg_r1 = sum(m["recall@1"] for m in all_metrics) / len(all_metrics)
-                    avg_r10 = sum(m["recall@10"] for m in all_metrics) / len(
-                        all_metrics
-                    )
-                    avg_r30 = sum(m["recall@30"] for m in all_metrics) / len(
-                        all_metrics
-                    )
-                    progress_bar.set_postfix(
-                        {
-                            "R@1": f"{avg_r1:.1f}",
-                            "R@10": f"{avg_r10:.1f}",
-                            "R@30": f"{avg_r30:.1f}",
-                            "MRR": f"{avg_mrr:.3f}",
-                        }
-                    )
-                else:
-                    # 상세 모드에서는 기존처럼 출력
-                    avg_recall = sum(
-                        m[f"recall@{args.top_k}"] for m in all_metrics
-                    ) / len(all_metrics)
-                    avg_ndcg = sum(m[f"ndcg@{args.top_k}"] for m in all_metrics) / len(
-                        all_metrics
-                    )
-                    print(f"\n{'─'*80}")
-                    print(
-                        f" 누적 평균 ({query_count}개): "
-                        f"Recall@{args.top_k}={avg_recall:.1f}% | "
-                        f"NDCG@{args.top_k}={avg_ndcg:.1f}% | "
-                        f"MRR={avg_mrr:.4f}"
-                    )
-                    print(f"{'─'*80}")
+                update_cumulative_stats(all_metrics, mrr_scores, query_count, args, use_progress_bar, progress_bar if use_progress_bar else None)
 
             if not use_progress_bar:
                 print()
@@ -630,9 +598,8 @@ def test_adaptive_search(args, split_image_paths=None):
         print("=" * 80)
 
         # 모든 k 값에 대해 평균 계산
-        k_values = [1, 5, 10, 20, 30]
         results = {}
-        for k in k_values:
+        for k in EVAL_K_VALUES:
             results[f"recall@{k}"] = sum(m[f"recall@{k}"] for m in all_metrics) / len(
                 all_metrics
             )
@@ -647,13 +614,13 @@ def test_adaptive_search(args, split_image_paths=None):
 
         # Recall
         print(f"{'Recall':<15} ", end="")
-        for k in k_values:
+        for k in EVAL_K_VALUES:
             print(f"{results[f'recall@{k}']:>7.2f} ", end="")
         print()
 
         # NDCG
         print(f"{'NDCG':<15} ", end="")
-        for k in k_values:
+        for k in EVAL_K_VALUES:
             print(f"{results[f'ndcg@{k}']:>7.2f} ", end="")
         print()
 
@@ -809,11 +776,6 @@ def main():
         help="Adaptive Retrieval 사용 (임계값 기반 global/weighted 자동 선택). --search_mode와 함께 사용 가능",
     )
     parser.add_argument(
-        "--use_rerank",
-        action="store_true",
-        help="[Deprecated] BLIP re-ranking 사용. 대신 --search_mode clip_blip 사용 권장",
-    )
-    parser.add_argument(
         "--use_blip_itm_rerank",
         action="store_true",
         help="BLIP 모드에서 ITM re-ranking 사용 (Stage 1: ITC fast search → Stage 2: ITM+ITC rerank)",
@@ -864,11 +826,6 @@ def main():
     args = parser.parse_args()
     args.dataset_original = args.dataset
     args.dataset = canonical_dataset_name(args.dataset)
-
-    # Backward compatibility: --use_rerank를 search_mode로 변환
-    if args.use_rerank and args.search_mode == "clip":
-        args.search_mode = "clip_blip"
-        print("ℹ️  --use_rerank is deprecated. Using --search_mode clip_blip instead.")
 
     # search_mode에 따라 use_rerank 설정 (내부 호환성)
     args.use_rerank = (args.search_mode == "clip_blip")

@@ -583,21 +583,5 @@ def create_adaptive_retrieval_strategy(
         rind_threshold=rind_threshold,
         max_key_tokens=max_key_tokens,
     )
-    
+
     return strategy
-
-
-# Example usage
-if __name__ == "__main__":
-    # 테스트
-    strategy = create_adaptive_retrieval_strategy(device="cuda")
-    
-    # 예시 쿼리들
-    test_queries = [
-        "What is the color of the flower in the image?",  # focused → focused
-        "Describe the overall scene including weather, background, and all visible objects",  # broad → global
-        "Is this a red rose?",  # very focused → focused
-    ]
-    
-    for query in test_queries:
-        result = strategy.process_query(query, verbose=True)

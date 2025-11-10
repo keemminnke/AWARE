@@ -181,38 +181,3 @@ class DatasetBuilder:
 
         print(f"Saved merged dataset to {self.output_path}")
         return self.output_path
-
-
-def get_args():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--task", type=str, default="merge", choices=["download", "merge"]
-    )
-    parser.add_argument("--mscoco_path", type=str, default="data/mscoco2014")
-    parser.add_argument("--flickr_path", type=str, default="data/flickr_1k")
-    parser.add_argument("--output_path", type=str, default="data/anno.json")
-
-    parser.add_argument(
-        "--kaggle_path", type=str, default="adityajn105/flickr30k"
-    )
-    parser.add_argument("--download_path", type=str, default="data/flickr30k")
-    return parser.parse_args()
-
-
-if __name__ == "__main__":
-    args = get_args()
-
-    if args.task == "download":
-        downloader = DatasetDownloader(
-            kaggle_path=args.kaggle_path, download_path=args.download_path
-        )
-        downloader.download()
-
-    else:
-        mscoco_loader = MSCOCOLoader(data_dir=args.mscoco_path)
-        flickr_loader = FlickrLoader(data_dir=args.flickr_path)
-
-        builder = DatasetBuilder(
-            mscoco_loader, flickr_loader, output_path=args.output_path
-        )
-        builder.build()
