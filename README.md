@@ -1,420 +1,317 @@
-# Adaptive Retrieval System
+# AWARE: Adaptive Retrieval System with Attention-Concentration Entropy
 
-CLIP Attention 기반 동적 검색 전략 결정 시스템
+[![Python](https://img.shields.io/badge/Python-3.8%2B-blue)]() [![PyTorch](https://img.shields.io/badge/PyTorch-2.0%2B-orange)]() [![License](https://img.shields.io/badge/License-MIT-green)]()
 
-##  개요
+**AWARE** (Adaptive Weighted Attention-based REtrieval) is a novel retrieval system that dynamically selects between global and weighted search strategies using CLIP attention mechanisms. It implements the **ACE** (Attention-Concentration Entropy) router to analyze query complexity and optimize retrieval performance.
 
-이 시스템은 CLIP의 attention 메커니즘을 활용하여 쿼리의 복잡도를 자동으로 분석하고, 최적의 검색 전략(Global vs Focused)을 결정합니다.
+## 🌟 Key Features
 
-### 주요 특징
+- **ACE Router**: Automatic strategy selection based on attention analysis
+  - **Global Strategy**: Standard CLIP embedding for all tokens
+  - **Weighted Strategy**: Emphasized embedding for important tokens
+- **QFS-A (Query Formulation from Self-Attention)**: Token-level query reformulation
+- **BLIP Re-ranking**: Optional re-ranking with BLIP ITM+ITC scores
+- **FAISS-based Search**: Fast retrieval over 155K+ images
+- **Real-time Evaluation**: Automatic Recall@k, NDCG@k, MRR calculation
 
-- **두 가지 검색 모드**:
-  - **Standard Mode**: 일반 Global Search만 수행
-  - **Adaptive Mode**: Attention entropy/concentration 기반 전략 자동 선택
-- **쿼리 재구성**: 중요 토큰 추출 및 쿼리 최적화 (Adaptive Mode)
-- **데이터셋 구분**: MSCOCO/Flickr 데이터셋별 검색 지원
-- **FAISS 기반**: 150,071개 이미지에서 빠른 검색
-- **실시간 성능 평가**: 각 쿼리마다 Recall, NDCG, MRR 자동 계산 및 출력
+## 📖 Method Overview
 
-### 시스템 구조
+### ACE (Attention-Concentration Entropy) Router
+
+ACE computes per-token routing scores combining three signals:
 
 ```
-쿼리 입력 → CLIP Attention 분석 → 전략 결정 → 쿼리 재구성 (선택) → FAISS 검색 → 결과 반환
+S_ACE(t_i) = c_i · u_i · s_i
 ```
 
-## 빠른 시작
+Where:
+- **c_i**: Concentration (forward attention mass)
+- **u_i**: Uncertainty (binary entropy of concentration)
+- **s_i**: Semantic contribution (concreteness score)
 
-### 1. 일반 Global Search (Standard Mode, 10개)
+**Decision Rule:**
+```python
+K = {i | S_ACE(t_i) ≥ θ}
+Use Weighted if 1 ≤ |K| ≤ K_max, else Global
+```
+
+### QFS-A (Query Formulation from Self-Attention)
+
+For key tokens in set K, QFS-A constructs a weighted query:
+
+```
+q_final = normalize((1-γ)q_base + γq_weighted)
+```
+
+Where:
+- **q_base**: Standard EOS-pooled embedding
+- **q_weighted**: Weighted pooling over key tokens with boost factor β
+- **γ**: Blending weight (0=base only, 1=weighted only)
+
+### Re-Ranking (Optional)
+
+BLIP cross-encoder scores:
+```
+S(x) = λ·p_ITM(x) + (1-λ)·s_ITC(x)
+```
+
+## 🚀 Quick Start
+
+### Installation
 
 ```bash
-python3 main.py --dataset mscoco2014 --max_queries 10
+# Clone repository
+git clone https://github.com/YOUR_USERNAME/AWARE.git
+cd AWARE
+
+# Install dependencies
+pip install -r requirements.txt
+
+# Download spaCy model
+python -m spacy download en_core_web_sm
 ```
 
-### 2. 전체 데이터셋 테스트 (진행 바 모드)
+### Basic Usage
 
 ```bash
-# MSCOCO 2014 전체 (train+val, 123,287개) - 약 5-10시간
-python3 main.py --dataset mscoco2014 --max_queries -1
+# Standard mode (CLIP baseline)
+python main.py --dataset mscoco --max_queries 100
 
-# Flickr30K 전체 (31,783개) - 약 1-3시간
-python3 main.py --dataset flickr30k --max_queries -1
+# Adaptive mode (AWARE with ACE)
+python main.py --dataset mscoco --use_adaptive --max_queries 100
 
-# 진행 바 출력 예시:
-# Processing queries: |████████░░| 10000/31784 [0:25:30<0:54:20] 
-#                     R@1: 12.3 R@10: 45.2 R@30: 67.8 MRR: 0.234
+# With BLIP re-ranking
+python main.py --dataset mscoco --use_adaptive --search_mode clip_blip --max_queries 100
+
+# Full test on all queries
+python main.py --dataset mscoco --use_adaptive --max_queries -1
 ```
 
-**Note**: `--max_queries -1`을 사용하면 자동으로 진행 바 모드로 전환되어 상세 출력 없이 진행 상황만 표시됩니다.
-
-### 3. Adaptive Retrieval (임계값 기반 전략 자동 선택)
+### GPU Batch Mode (Faster)
 
 ```bash
-# Adaptive mode 활성화 (10개)
-python3 main.py --use_adaptive --dataset mscoco2014 --max_queries 10
+# Batch processing with 128 queries per batch
+python main.py --dataset mscoco --use_adaptive --batch_size 128 --max_queries -1
 
-# Adaptive mode + 전체
-python3 main.py --use_adaptive --dataset flickr30k --max_queries -1
+# With FP16 for memory efficiency
+python main.py --dataset flickr --use_adaptive --use_fp16 --batch_size 64 --max_queries -1
 ```
 
-### 4. GPU 배치 모드 (속도 향상)
+## 📊 Datasets
 
-```bash
-# 배치 크기 64로 빠르게 처리
-python3 main.py --dataset mscoco2014 --max_queries -1 --batch_size 64
+The system supports two datasets:
 
-# Adaptive + 배치 모드 (최고 성능)
-python3 main.py --use_adaptive --dataset flickr30k --max_queries -1 --batch_size 128
+- **MSCOCO 2014 (Karpathy split)**: 123,287 images (test split: 5,000 queries)
+- **Flickr 1K Test**: 1,000 images (1,000 queries)
+
+**Total**: 155,071 unique images with pre-computed CLIP embeddings
+
+### Data Structure
+
+```
+data/
+├── anno.json                          # Image-caption annotations
+├── clip_global_image_embeddings.npy   # CLIP ViT-L/14 embeddings (768-dim)
+├── clip_global_image_paths.json       # Image paths
+└── clip_faiss_index.bin               # FAISS index
 ```
 
-**💡 배치 처리 장점:**
-- **GPU 효율성**: 여러 쿼리의 임베딩을 동시에 생성
-- **속도 향상**: 단일 처리 대비 2-3배 빠름
-- **배치 크기**: 메모리가 충분하면 64-128 권장 (default: 1000)
-- **단일 모드**: `--batch_size 1`로 비활성화 가능
+## ⚙️ Configuration
 
-### 5. GPU 메모리 제어
+### ACE Parameters
 
-```bash
-# GPU 메모리 50%만 사용
-python3 main.py --dataset mscoco2014 --max_queries -1 --gpu_memory_fraction 0.5
+| Parameter | Description | Default | Paper Value |
+|-----------|-------------|---------|-------------|
+| `--ace_threshold` | θ: Routing threshold | 0.0387 | Auto-tuned per dataset |
+| `--boost_factor` | β: Token emphasis multiplier (max 3.0) | 1.5 | 2.0 |
+| `--blend_alpha` | γ: EOS-weighted blending ratio | 0.2 | 0.3 |
 
-# FP16 (Mixed Precision) - 메모리 50% 절감
-python3 main.py --dataset flickr30k --max_queries -1 --use_fp16
+### Search Modes
 
-# 메모리 절약 + 배치 (최적화)
-python3 main.py --use_adaptive --dataset mscoco2014 --max_queries -1 \
-  --use_fp16 --gpu_memory_fraction 0.7 --batch_size 128
-```
+| Mode | Description |
+|------|-------------|
+| `clip` | CLIP baseline (default) |
+| `blip` | BLIP ITC baseline |
+| `clip_blip` | CLIP retrieval + BLIP re-ranking |
 
-**🎯 GPU 메모리 최적화:**
-- `--gpu_memory_fraction 0.5`: GPU 메모리 50%로 제한
-- `--use_fp16`: FP16 모드 - 메모리 50% 절감, 약간의 정확도 손실
-- **멀티 GPU 환경**: 여러 프로세스 동시 실행 가능
-- **OOM 오류 시**: `--gpu_memory_fraction 0.5 --use_fp16` 권장
+### Hyperparameter Tuning
 
-### 6. 특정 쿼리 인덱스 테스트
+Dataset-specific optimal parameters are automatically applied:
 
-```bash
-python3 main.py --query_indices 0,100,1000,5000
-```
-
-### 5. 상세 출력 & Top-10 결과
-
-```bash
-python3 main.py --use_adaptive --top_k 10 --verbose
-```
-
-## 📖 사용 방법
-
-### 기본 사용
-
-```bash
-python3 main.py 
-```
-
-### 주요 옵션
-
-#### 검색 모드 선택
-```bash
---use_adaptive           # Adaptive Retrieval 사용 (없으면 Standard Mode)
-```
-
-#### 테스트 설정
-```bash
---dataset mscoco|mscoco2014|flickr|flickr30k  # 데이터셋 선택 (미지정시 전체)
---query_indices 0,10,100 # 특정 쿼리 인덱스 지정
---max_queries N          # 최대 테스트 개수 (default: 100, -1이면 전체)
---top_k N                # 검색할 이미지 개수 (default: 5)
---verbose                # 상세 출력
-```
-
-#### Adaptive Retrieval 파라미터 (--use_adaptive 사용 시에만 적용)
-```bash
---entropy_threshold 2.0           # Entropy 임계값 (낮을수록 Focused 어려움)
---concentration_threshold 0.5     # Concentration 임계값 (높을수록 Focused 어려움)
---top_k_tokens 5                  # 쿼리 재구성 시 토큰 수
---min_token_weight 0.05           # 최소 토큰 가중치
-```
-
-#### 데이터 경로
-```bash
---data_path data          # 데이터 디렉토리 (default: data)
-```
-
-### 예제
-
-#### 예제 1: Standard Mode - 일반 Global Search (10개)
-```bash
-python3 main.py --dataset mscoco2014 --max_queries 10
-```
-
-#### 예제 2: MSCOCO 2014 전체 데이터셋 테스트
-```bash
-python3 main.py --dataset mscoco2014 --max_queries -1
-```
-
-#### 예제 3: Flickr30K 전체 데이터셋 Adaptive 모드
-```bash
-python3 main.py --use_adaptive --dataset flickr30k --max_queries -1
-```
-
-#### 예제 4: Adaptive Mode - 임계값 기반 전략 선택 (10개)
-```bash
-python3 main.py --use_adaptive --dataset mscoco2014 --max_queries 10
-```
-
-#### 예제 5: 특정 쿼리 집중 분석 (Adaptive)
-```bash
-python3 main.py --use_adaptive --query_indices 0,100,1000 --top_k 10 --verbose
-```
-
-#### 예제 6: Adaptive + 더 관대한 기준 (더 많은 쿼리가 Focused로)
-```bash
-python3 main.py --use_adaptive --dataset mscoco2014 --entropy_threshold 3.0 --concentration_threshold 0.3
-```
-
-## 데이터 구조
-
-### 입력 데이터 (`data/anno.json`)
-
-```json
-{
-  "img_id": 0,
-  "img_path": "data/mscoco2014/val2014/COCO_val2014_000000397133.jpg",
-  "captions": [
-    "A man is in a kitchen making pizzas.",
-    "Man in apron standing on front of oven...",
-    ...
-  ],
-  "dataset": "mscoco2014"
+```python
+DATASET_OPTIMAL_PARAMS = {
+    "mscoco2014_karpathy": {
+        "ace_threshold": 0.03,
+        "boost_factor": 1.0,
+        "blend_alpha": 0.2,
+    },
+    "flickr_1k_test": {
+        "ace_threshold": 0.04,
+        "boost_factor": 1.0,
+        "blend_alpha": 0.3,
+    },
 }
 ```
 
-### 쿼리 자동 생성
+## 📈 Performance
 
-- 각 이미지의 **첫 번째 caption**이 자동으로 쿼리로 사용됨
-- 총 155,071개 이미지 → 155,071개 쿼리
+### Evaluation Metrics
 
-### 데이터셋 정보
+- **Recall@k**: Percentage of queries where ground truth is in top-k
+- **NDCG@k**: Normalized Discounted Cumulative Gain
+- **MRR**: Mean Reciprocal Rank
 
-- **MSCOCO 2014 (train+val)**: 123,287개 (약 79%)
-- **Flickr30K**: 31,783개 (약 21%)
-
-## 동작 원리
-
-### 1. CLIP Attention 분석
-
-쿼리의 토큰별 중요도를 CLIP attention으로 계산:
+### Example Output
 
 ```
-"red car" → attention weights → [red: 0.5, car: 0.5]
+================================================================================
+Final Evaluation Results (Total 5000 queries)
+================================================================================
+
+Metric          @1       @5       @10      @20      @30
+-----------------------------------------------------------------
+Recall          52.30    73.20    81.50    88.40    91.20
+NDCG            52.30    64.85    68.42    71.30    72.85
+
+MRR: 0.6124
+
+Strategy Distribution:
+  • Global:   2847 queries (56.9%)
+  • Weighted: 2153 queries (43.1%)
 ```
 
-### 2. 복잡도 지표 계산
-
-- **Attention Entropy**: 낮을수록 집중된 쿼리
-- **Top3 Concentration**: 높을수록 집중된 쿼리
-- **Max Attention**: 가장 중요한 토큰의 가중치
-- **Content Token Ratio**: 콘텐츠 토큰 비율
-
-### 3. 전략 결정
-
-```python
-if entropy < 2.0 and concentration > 0.5:
-    strategy = "focused"  # 집중 검색 + 쿼리 재구성
-else:
-    strategy = "global"   # 전역 검색
-```
-
-### 4. 검색 수행
-
-- **Global**: 전체 155,071개 이미지에서 검색
-- **Focused**: 재구성된 쿼리로 검색 (현재는 global과 동일하게 동작)
-
-## 프로젝트 구조
+## 🔬 System Architecture
 
 ```
-MDRAG/
-├── main.py                    # 메인 실행 파일 ⭐
-├── README.md                  # 이 파일
-├── HOW_TO_USE.md             # 상세 사용 가이드
+Query Input
+    ↓
+CLIP Text Encoder
+    ↓
+Attention Analysis (ACE)
+    ↓
+Strategy Decision
+    ├─→ Global: Standard CLIP embedding
+    └─→ Weighted: QFS-A query reformulation
+        ↓
+FAISS Search (cosine similarity)
+    ↓
+[Optional] BLIP Re-ranking
+    ↓
+Top-k Results
+```
+
+## 📁 Project Structure
+
+```
+AWARE/
+├── main.py                           # Main entry point
+├── README.md                         # This file
+├── requirements.txt                  # Python dependencies
+├── dataset.bash                      # Dataset download script
 │
 ├── data/
-│   ├── anno.json             # 이미지-caption 데이터
-│   ├── clip_global_image_embeddings.npy  # CLIP 임베딩
-│   ├── clip_global_image_paths.json      # 이미지 경로
-│   └── clip_faiss_index.bin              # FAISS 인덱스
+│   ├── anno.json                    # Annotations
+│   ├── clip_global_image_embeddings.npy
+│   ├── clip_global_image_paths.json
+│   ├── clip_faiss_index.bin
+│   └── Concreteness_ratings_*.txt  # Word concreteness dataset
 │
 └── src/
-    ├── adaptive_retrieval_strategy.py  # Attention 분석 & 전략 결정
-    ├── adaptive_retrieval.py # Adaptive 검색 시스템
-    ├── retrieval.py          # 기본 검색 시스템
-    └── dataset.py            # 데이터셋 로더
+    ├── adaptive_retrieval.py        # Adaptive retrieval system
+    ├── adaptive_retrieval_strategy.py # ACE router implementation
+    ├── retrieval.py                 # Base retrieval system
+    ├── blip.py                      # BLIP re-ranking
+    ├── metrics.py                   # Evaluation metrics
+    ├── dataset.py                   # Dataset loaders
+    └── specificity_scores_auto_b.py # Concreteness scoring
 ```
 
-## Python API 사용
+## 🧪 Advanced Usage
 
-직접 코드에서 사용하려면:
+### Python API
 
 ```python
 from src.adaptive_retrieval import AdaptiveRetrievalSystem
 
-# 시스템 초기화
-system = AdaptiveRetrievalSystem(data_path="data")
-system.load_data()
-system.initialize_retrievers()
-system.load_embeddings_and_paths('CLIP')
-system.load_faiss_index('CLIP', 'data')
-
-# 검색 (데이터셋의 첫 번째 쿼리)
-queries = system.queries
-question = queries[0]['question']
-
-paths, scores, info = system.adaptive_search(
-    'CLIP', 
-    question, 
-    0, 
-    k=5
+# Initialize system
+system = AdaptiveRetrievalSystem(
+    data_path="data",
+    ace_threshold=0.03,
+    use_fp16=True
 )
 
-print(f"전략: {info['strategy']}")
-print(f"결과: {len(paths)}개")
+# Load data and models
+system.load_data()
+system.initialize_retrievers()
+system.load_embeddings_and_paths("CLIP")
+system.load_faiss_index("CLIP", "data")
+
+# Perform adaptive search
+paths, scores, info = system.adaptive_search(
+    retriever_name="CLIP",
+    question="a red car on the street",
+    query_idx=0,
+    k=10,
+    use_weighted_query=True,  # Enable ACE
+    boost_factor=2.0,
+    blend_alpha=0.3
+)
+
+print(f"Strategy: {info['strategy']}")  # 'global' or 'weighted'
+print(f"Top result: {paths[0]}")
+print(f"ACE score: {info['max_ace_score']:.6f}")
 ```
 
-## 성능
-
-- **이미지 개수**: 150,071개 (MSCOCO: 118,287개, Flickr: 31,784개)
-- **임베딩 차원**: 768 (CLIP ViT-L/14)
-- **검색 속도**: ~100ms per query (GPU)
-- **메모리**: ~4GB (임베딩 로딩 시)
-
-### 성능 평가 메트릭
-
-시스템은 각 쿼리마다 자동으로 성능을 측정하고 출력합니다:
-
-- **Recall@k**: Top-k 결과에서 Ground Truth를 찾은 비율 (%)
-- **NDCG@k**: Normalized Discounted Cumulative Gain (순위 고려) 
-- **MRR**: Mean Reciprocal Rank (GT의 평균 역순위)
-
-### 실시간 성능 출력 예시
-
-```
-📊 성능: Recall@10=100.0% | NDCG@10=100.0% | GT_Rank=1
-
-📈 누적 평균 (20개): Recall@10=40.0% | NDCG@10=25.1% | MRR=0.2058
-
-📊 최종 성능 평가 결과 (총 20개 쿼리)
-================================================================================
-
-Metric          @1       @5       @10      @20      @30     
------------------------------------------------------------------
-Recall            60.00   65.00   70.00   85.00   90.00 
-NDCG              60.00   63.15   64.73   68.38   69.49  
-
-MRR:            0.6427
-Found in top-30: 18/20 (90.0%)
-
-순위 분포 (Ground Truth 발견 위치):
-  Rank  1:  12개 ( 60.0%) ██████████████████████████████
-  Rank  2:   1개 (  5.0%) ██
-  Not found:   2개 ( 10.0%)
-```
-
-## 주요 개념
-
-### Attention Entropy
-
-쿼리의 토큰 중요도 분포:
-- **낮음 (< 1.0)**: 매우 집중됨 → "red car"
-- **중간 (1.0-2.0)**: 적당히 분산 → "a red car on the street"
-- **높음 (> 2.0)**: 매우 분산됨 → "a person in a room with many objects"
-
-### Top3 Concentration
-
-상위 3개 토큰의 집중도:
-- **높음 (> 0.6)**: 소수 토큰에 집중 → Focused 검색
-- **낮음 (< 0.4)**: 여러 토큰에 분산 → Global 검색
-
-## 🛠️ 요구사항
-
-### 필수 패키지
+### Custom Thresholds
 
 ```bash
-torch
-transformers
-clip
-faiss-gpu  # 또는 faiss-cpu
-spacy
-numpy
-tqdm
+# More aggressive weighted strategy (lower threshold)
+python main.py --use_adaptive --ace_threshold 0.02 --boost_factor 2.5
+
+# More conservative (higher threshold)
+python main.py --use_adaptive --ace_threshold 0.05 --boost_factor 1.5
 ```
 
-### 데이터 파일
+## 🎯 Tips & Best Practices
 
-다음 파일들이 `data/` 디렉토리에 있어야 함:
-- `anno.json` (필수)
-- `clip_global_image_embeddings.npy` (필수)
-- `clip_global_image_paths.json` (필수)
-- `clip_faiss_index.bin` (필수)
+1. **First Time**: Start with `python main.py --dataset mscoco --max_queries 10`
+2. **GPU Memory**: Use `--use_fp16 --gpu_memory_fraction 0.7` if you encounter OOM errors
+3. **Speed**: Enable batch mode with `--batch_size 128` for 2-3x speedup
+4. **Debugging**: Use `--verbose` to see detailed attention analysis
+5. **Specific Queries**: Test individual queries with `--query_indices 0,100,1000`
 
-## 출력 형식
+## 📝 Citation
 
-### 기본 출력
+If you use this code in your research, please cite:
 
-```
-────────────────────────────────────────────────────────────────────────────────
-Query #0
-────────────────────────────────────────────────────────────────────────────────
-Question: A man is in a kitchen making pizzas.
-Image: data/mscoco/val2017/000000397133.jpg
-Dataset: mscoco
-
-전략: FOCUSED
-메트릭:
-  - Entropy: 0.9765
-  - Concentration: 0.3333
-재구성된 쿼리: 'man kitchen making pizzas'
-
-Top 5 검색 결과:
-  1. [MSCOCO ] 000000034056.jpg               (score=0.2940)
-  2. [MSCOCO ] 000000095854.jpg               (score=0.2898)
-  3. [MSCOCO ] 000000493199.jpg               (score=0.2865)
-  4. [MSCOCO ] 000000272440.jpg               (score=0.2836)
-  5. [MSCOCO ] 000000206420.jpg               (score=0.2828)
+```bibtex
+@article{your_paper,
+  title={AWARE: Adaptive Weighted Attention-based REtrieval},
+  author={Your Name},
+  journal={arXiv preprint arXiv:XXXX.XXXXX},
+  year={2024}
+}
 ```
 
-### 최종 통계
+## 📄 License
 
-```
-============================================================
-Adaptive Retrieval Statistics:
-  Total queries: 5
-  Global: 2 (40.0%)
-  Focused: 3 (60.0%)
-============================================================
-```
+This project is licensed under the MIT License - see the LICENSE file for details.
 
-## 참고 문서
+## 🙏 Acknowledgments
 
-- **상세 사용 가이드**: `HOW_TO_USE.md`
-- **수학적 원리**: `ADAPTIVE_RETRIEVAL_MATH.md` (있을 경우)
+- **CLIP**: OpenAI's Contrastive Language-Image Pre-training
+- **BLIP**: Salesforce's Bootstrapping Language-Image Pre-training
+- **Brysbaert Concreteness Dataset**: Word concreteness ratings for semantic contribution
+- **FAISS**: Facebook AI Similarity Search for efficient retrieval
 
-## 팁
+## 🤝 Contributing
 
-1. **처음 사용**: `python3 main.py`로 간단히 테스트
-2. **전략 비율 조정**: `--entropy_threshold`와 `--concentration_threshold` 조정
-3. **특정 쿼리 분석**: `--query_indices`로 관심있는 쿼리만 테스트
-4. **상세 분석**: `--verbose` 옵션 사용
+Contributions are welcome! Please feel free to submit a Pull Request.
 
-## 문제 해결
+## 📧 Contact
 
-### Q: "FAISS index not found" 에러
-**A**: `data/clip_faiss_index.bin` 파일이 있는지 확인
-
-### Q: 모든 쿼리가 Global로 분류됨
-**A**: `--entropy_threshold`를 높이거나 `--concentration_threshold`를 낮추세요
-
-### Q: 메모리 부족
-**A**: 임베딩 파일이 큼. 최소 4GB RAM 필요
+For questions and feedback, please open an issue on GitHub.
 
 ---
+
+**Note**: This is research code. For production use, additional optimization and testing are recommended.
