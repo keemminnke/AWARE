@@ -4,7 +4,7 @@
 
 **AWARE** (Adaptive Weighted Attention-based REtrieval) is a novel retrieval system that dynamically selects between global and weighted search strategies using CLIP attention mechanisms. It implements the **ACE** (Attention-Concentration Entropy) router to analyze query complexity and optimize retrieval performance.
 
-## 🌟 Key Features
+## Key Features
 
 - **ACE Router**: Automatic strategy selection based on attention analysis
   - **Global Strategy**: Standard CLIP embedding for all tokens
@@ -14,7 +14,7 @@
 - **FAISS-based Search**: Fast retrieval over 155K+ images
 - **Real-time Evaluation**: Automatic Recall@k, NDCG@k, MRR calculation
 
-## 📖 Method Overview
+## Method Overview
 
 ### ACE (Attention-Concentration Entropy) Router
 
@@ -55,7 +55,7 @@ BLIP cross-encoder scores:
 S(x) = λ·p_ITM(x) + (1-λ)·s_ITC(x)
 ```
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Installation
 
@@ -97,7 +97,7 @@ python main.py --dataset mscoco --use_adaptive --batch_size 128 --max_queries -1
 python main.py --dataset flickr --use_adaptive --use_fp16 --batch_size 64 --max_queries -1
 ```
 
-## 📊 Datasets
+## Datasets
 
 The system supports two datasets:
 
@@ -116,7 +116,7 @@ data/
 └── clip_faiss_index.bin               # FAISS index
 ```
 
-## ⚙️ Configuration
+## Configuration
 
 ### ACE Parameters
 
@@ -153,7 +153,7 @@ DATASET_OPTIMAL_PARAMS = {
 }
 ```
 
-## 📈 Performance
+## Performance
 
 ### Evaluation Metrics
 
@@ -180,7 +180,7 @@ Strategy Distribution:
   • Weighted: 2153 queries (43.1%)
 ```
 
-## 🔬 System Architecture
+## System Architecture
 
 ```
 Query Input
@@ -200,7 +200,7 @@ FAISS Search (cosine similarity)
 Top-k Results
 ```
 
-## 📁 Project Structure
+## Project Structure
 
 ```
 AWARE/
@@ -226,7 +226,7 @@ AWARE/
     └── specificity_scores_auto_b.py # Concreteness scoring
 ```
 
-## 🧪 Advanced Usage
+## Advanced Usage
 
 ### Python API
 
@@ -272,7 +272,7 @@ python main.py --use_adaptive --ace_threshold 0.02 --boost_factor 2.5
 python main.py --use_adaptive --ace_threshold 0.05 --boost_factor 1.5
 ```
 
-## 🎯 Tips & Best Practices
+## Tips & Best Practices
 
 1. **First Time**: Start with `python main.py --dataset mscoco --max_queries 10`
 2. **GPU Memory**: Use `--use_fp16 --gpu_memory_fraction 0.7` if you encounter OOM errors
@@ -280,7 +280,7 @@ python main.py --use_adaptive --ace_threshold 0.05 --boost_factor 1.5
 4. **Debugging**: Use `--verbose` to see detailed attention analysis
 5. **Specific Queries**: Test individual queries with `--query_indices 0,100,1000`
 
-## 📝 Citation
+## Citation
 
 If you use this code in your research, please cite:
 
@@ -293,22 +293,22 @@ If you use this code in your research, please cite:
 }
 ```
 
-## 📄 License
+## License
 
 This project is licensed under the MIT License - see the LICENSE file for details.
 
-## 🙏 Acknowledgments
+## Acknowledgments
 
 - **CLIP**: OpenAI's Contrastive Language-Image Pre-training
 - **BLIP**: Salesforce's Bootstrapping Language-Image Pre-training
 - **Brysbaert Concreteness Dataset**: Word concreteness ratings for semantic contribution
 - **FAISS**: Facebook AI Similarity Search for efficient retrieval
 
-## 🤝 Contributing
+##  Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request.
 
-## 📧 Contact
+##  Contact
 
 For questions and feedback, please open an issue on GitHub.
 
