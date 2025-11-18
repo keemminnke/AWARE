@@ -52,7 +52,7 @@ DATASET_OPTIMAL_PARAMS = {
 }
 
 # k values to use for evaluation metric calculation
-EVAL_K_VALUES = [1, 5, 10, 20, 30]
+EVAL_K_VALUES = [1, 5, 10]
 
 
 def canonical_dataset_name(name: Optional[str]) -> Optional[str]:
@@ -76,13 +76,16 @@ def guess_dataset_from_path(path: str) -> str:
     return "UNKNOWN"
 
 
-def update_cumulative_stats(all_metrics, mrr_scores, query_count, args, use_progress_bar, progress_bar=None):
+def update_cumulative_stats(all_metrics, query_count, args, use_progress_bar, progress_bar=None):
     """Calculate and display cumulative statistics"""
-    avg_mrr = sum(mrr_scores) / len(mrr_scores) if mrr_scores else 0.0
-
     if use_progress_bar and progress_bar is not None:
         avg_r1 = (
             sum(m["recall@1"] for m in all_metrics) / len(all_metrics)
+            if all_metrics
+            else 0.0
+        )
+        avg_r5 = (
+            sum(m["recall@5"] for m in all_metrics) / len(all_metrics)
             if all_metrics
             else 0.0
         )
@@ -91,32 +94,21 @@ def update_cumulative_stats(all_metrics, mrr_scores, query_count, args, use_prog
             if all_metrics
             else 0.0
         )
-        avg_r30 = (
-            sum(m["recall@30"] for m in all_metrics) / len(all_metrics)
-            if all_metrics
-            else 0.0
-        )
         progress_bar.set_postfix(
             {
                 "R@1": f"{avg_r1:.1f}",
+                "R@5": f"{avg_r5:.1f}",
                 "R@10": f"{avg_r10:.1f}",
-                "R@30": f"{avg_r30:.1f}",
-                "MRR": f"{avg_mrr:.3f}",
             }
         )
     else:
         avg_recall = sum(
             m[f"recall@{args.top_k}"] for m in all_metrics
         ) / len(all_metrics)
-        avg_ndcg = sum(m[f"ndcg@{args.top_k}"] for m in all_metrics) / len(
-            all_metrics
-        )
         print(f"\n{'─'*80}")
         print(
             f"Cumulative average ({query_count} queries): "
-            f"Recall@{args.top_k}={avg_recall:.1f}% | "
-            f"NDCG@{args.top_k}={avg_ndcg:.1f}% | "
-            f"MRR={avg_mrr:.4f}"
+            f"Recall@{args.top_k}={avg_recall:.1f}%"
         )
         print(f"{'─'*80}")
 
@@ -128,7 +120,6 @@ def process_batch(
     batch_start,
     args,
     all_metrics,
-    mrr_scores,
     strategy_counts,
     use_progress_bar,
     split_image_paths=None,
@@ -144,7 +135,6 @@ def process_batch(
     search_k = max(args.top_k, 256)
 
     # Perform batch search
-    start_time = time.time()
     # Convert dataset name for path filtering
     path_filter = (
         DATASET_TO_PATH_FILTER.get(args.dataset, args.dataset) if args.dataset else None
@@ -169,8 +159,6 @@ def process_batch(
         split_image_paths=split_image_paths,
         use_blip_itm_rerank=args.use_blip_itm_rerank,
     )
-    end_time = time.time()
-    batch_latency = (end_time - start_time) * 1000 / len(batch_queries)
 
     # Process batch results
     for i, (paths, scores, info) in enumerate(batch_results):
@@ -186,11 +174,10 @@ def process_batch(
         )
         all_metrics.append(metrics)
 
-        # Calculate MRR
+        # Calculate ground truth rank
         gt_rank = next(
             (i + 1 for i, p in enumerate(paths) if p == query_data["img_path"]), 0
         )
-        mrr_scores.append(1.0 / gt_rank if gt_rank > 0 else 0.0)
 
         # Update strategy count
         strategy_counts[info["strategy"]] += 1
@@ -216,8 +203,6 @@ def process_batch(
                 "recall@1": metrics["recall@1"],
                 "recall@5": metrics["recall@5"],
                 "recall@10": metrics["recall@10"],
-                "ndcg@10": metrics["ndcg@10"],
-                "mrr": mrr_scores[-1],
                 "top_1_image": paths[0] if len(paths) > 0 else "",
                 "top_1_score": float(scores[0]) if len(scores) > 0 else 0.0,
             }
@@ -254,10 +239,6 @@ def process_batch(
             # Real-time performance
             print(f"\nReal-time performance:")
             print(f"  Recall@{args.top_k}: {metrics[f'recall@{args.top_k}']:.1f}%")
-            print(f"  NDCG@{args.top_k}: {metrics[f'ndcg@{args.top_k}']:.1f}%")
-            print(f"  GT_Rank: {gt_rank if gt_rank > 0 else 'Not in top-30'}")
-
-    return batch_latency
 
 
 def test_adaptive_search(args, split_image_paths=None):
@@ -278,8 +259,6 @@ def test_adaptive_search(args, split_image_paths=None):
     else:
         print(f"Standard Retrieval System - {mode_name}")
 
-    if args.batch_size > 1:
-        print(f"GPU batch mode: batch_size={args.batch_size}")
     print("=" * 80)
 
     # Initialize system
@@ -291,13 +270,6 @@ def test_adaptive_search(args, split_image_paths=None):
         use_fp16=args.use_fp16,
     )
 
-    latencies = []
-
-    # Display GPU settings
-    if args.gpu_memory_fraction < 1.0:
-        print(f"  → GPU memory limit: {args.gpu_memory_fraction*100:.0f}%")
-    if args.use_fp16:
-        print(f"  → FP16 mode enabled")
 
     # Load data
     print(f"\n[2] Loading data...")
@@ -415,7 +387,6 @@ def test_adaptive_search(args, split_image_paths=None):
     # Initialize performance evaluation
     evaluator = RetrievalEvaluator()
     all_metrics = []
-    mrr_scores = []
     strategy_counts = {"global": 0, "weighted": 0, "blip_global": 0}
 
     # Collect per-query logs (only in adaptive mode)
@@ -439,26 +410,23 @@ def test_adaptive_search(args, split_image_paths=None):
             batch_queries = queries_to_test[batch_start:batch_end]
 
             # Process batch
-            batch_latency = process_batch(
+            process_batch(
                 system,
                 evaluator,
                 batch_queries,
                 batch_start,
                 args,
                 all_metrics,
-                mrr_scores,
                 strategy_counts,
                 use_progress_bar,
                 split_image_paths,
                 query_logs,
             )
 
-            latencies.append(batch_latency)
-
             # Cumulative statistics (every 10 queries)
             query_count = batch_start + len(batch_queries)
             if query_count % 10 == 0 or query_count == len(queries_to_test):
-                update_cumulative_stats(all_metrics, mrr_scores, query_count, args, use_progress_bar, progress_bar if use_progress_bar else None)
+                update_cumulative_stats(all_metrics, query_count, args, use_progress_bar, progress_bar if use_progress_bar else None)
 
             if use_progress_bar:
                 progress_bar.update(len(batch_queries))
@@ -561,28 +529,15 @@ def test_adaptive_search(args, split_image_paths=None):
             )
             all_metrics.append(query_metrics)
 
-            # Calculate MRR (at what rank was the image found)
-            try:
-                gt_rank = paths.index(query_data["img_path"]) + 1
-                mrr_scores.append(1.0 / gt_rank)
-                if not use_progress_bar:
-                    print(
-                        f"\nPerformance: Recall@{args.top_k}={query_metrics[f'recall@{args.top_k}']:.1f}% | "
-                        f"NDCG@{args.top_k}={query_metrics[f'ndcg@{args.top_k}']:.1f}% | "
-                        f"GT_Rank={gt_rank}"
-                    )
-            except ValueError:
-                mrr_scores.append(0.0)
-                if not use_progress_bar:
-                    print(
-                        f"\nPerformance: Recall@{args.top_k}={query_metrics[f'recall@{args.top_k}']:.1f}% | "
-                        f"NDCG@{args.top_k}={query_metrics[f'ndcg@{args.top_k}']:.1f}% | "
-                        f"GT_Rank=N/A (not in top-{args.top_k})"
-                    )
+            # Display performance
+            if not use_progress_bar:
+                print(
+                    f"\nPerformance: Recall@{args.top_k}={query_metrics[f'recall@{args.top_k}']:.1f}%"
+                )
 
             # Update cumulative average (displayed as postfix in progress bar mode)
             if query_count % 10 == 0 or query_count == len(queries_to_test):
-                update_cumulative_stats(all_metrics, mrr_scores, query_count, args, use_progress_bar, progress_bar if use_progress_bar else None)
+                update_cumulative_stats(all_metrics, query_count, args, use_progress_bar, progress_bar if use_progress_bar else None)
 
             if not use_progress_bar:
                 print()
@@ -603,65 +558,16 @@ def test_adaptive_search(args, split_image_paths=None):
             results[f"recall@{k}"] = sum(m[f"recall@{k}"] for m in all_metrics) / len(
                 all_metrics
             )
-            results[f"ndcg@{k}"] = sum(m[f"ndcg@{k}"] for m in all_metrics) / len(
-                all_metrics
-            )
-        avg_mrr = sum(mrr_scores) / len(mrr_scores)
 
         # Display metrics in table format
-        print(f"\n{'Metric':<15} {'@1':<8} {'@5':<8} {'@10':<8} {'@20':<8} {'@30':<8}")
-        print("-" * 65)
+        print(f"\n{'Metric':<15} {'@1':<8} {'@5':<8} {'@10':<8}")
+        print("-" * 40)
 
         # Recall
         print(f"{'Recall':<15} ", end="")
         for k in EVAL_K_VALUES:
             print(f"{results[f'recall@{k}']:>7.2f} ", end="")
         print()
-
-        # NDCG
-        print(f"{'NDCG':<15} ", end="")
-        for k in EVAL_K_VALUES:
-            print(f"{results[f'ndcg@{k}']:>7.2f} ", end="")
-        print()
-
-        # MRR
-        print(f"\n{'MRR:':<15} {avg_mrr:.4f}")
-        if latencies:
-            avg_latency = sum(latencies) / len(latencies)
-            print(f"\nAverage Latency: {avg_latency:.2f} ms/query")
-            print(
-                f"Max Latency: {max(latencies):.2f} ms | Min Latency: {min(latencies):.2f} ms"
-            )
-
-        # Strategy distribution (in Adaptive mode)
-        if args.use_adaptive:
-            total_queries = strategy_counts["global"] + strategy_counts["weighted"]
-            if total_queries > 0:
-                global_pct = 100 * strategy_counts["global"] / total_queries
-                weighted_pct = 100 * strategy_counts["weighted"] / total_queries
-                print(f"\nStrategy distribution:")
-                print(
-                    f"  • Global:   {strategy_counts['global']:3d} ({global_pct:5.1f}%)"
-                )
-                print(
-                    f"  • Weighted: {strategy_counts['weighted']:3d} ({weighted_pct:5.1f}%)"
-                )
-
-        # Rank distribution
-        rank_distribution = {}
-        for i, score in enumerate(mrr_scores):
-            if score > 0:
-                rank = int(1.0 / score)
-                rank_distribution[rank] = rank_distribution.get(rank, 0) + 1
-
-        if rank_distribution:
-            print(f"\nRank distribution (Ground Truth found at):")
-            for rank in sorted(rank_distribution.keys())[:10]:  # Top 10 ranks
-                count = rank_distribution[rank]
-                pct = 100 * count / len(all_metrics)
-                bar = "█" * int(pct / 2)
-                print(f"  Rank {rank:2d}: {count:3d} ({pct:5.1f}%) {bar}")
-
         print("=" * 80)
 
     # Save per-query logs (only in adaptive mode)
@@ -844,17 +750,14 @@ Examples:
             # ace_threshold
             if args.ace_threshold == parser_defaults['ace_threshold']:
                 args.ace_threshold = optimal_params['ace_threshold']
-                print(f"Using optimal ace_threshold for {display_dataset(args.dataset)}: {args.ace_threshold}")
 
             # boost_factor
             if args.boost_factor == parser_defaults['boost_factor']:
                 args.boost_factor = optimal_params['boost_factor']
-                print(f"Using optimal boost_factor for {display_dataset(args.dataset)}: {args.boost_factor}")
 
             # blend_alpha
             if args.blend_alpha == parser_defaults['blend_alpha']:
                 args.blend_alpha = optimal_params['blend_alpha']
-                print(f"Using optimal blend_alpha for {display_dataset(args.dataset)}: {args.blend_alpha}")
 
     # Run test
     try:

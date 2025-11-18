@@ -158,8 +158,6 @@ DATASET_OPTIMAL_PARAMS = {
 ### Evaluation Metrics
 
 - **Recall@k**: Percentage of queries where ground truth is in top-k
-- **NDCG@k**: Normalized Discounted Cumulative Gain
-- **MRR**: Mean Reciprocal Rank
 
 ### Example Output
 
@@ -168,16 +166,10 @@ DATASET_OPTIMAL_PARAMS = {
 Final Evaluation Results (Total 5000 queries)
 ================================================================================
 
-Metric          @1       @5       @10      @20      @30
+Metric          @1       @5       @10
 -----------------------------------------------------------------
-Recall          52.30    73.20    81.50    88.40    91.20
-NDCG            52.30    64.85    68.42    71.30    72.85
-
-MRR: 0.6124
-
-Strategy Distribution:
-  • Global:   2847 queries (56.9%)
-  • Weighted: 2153 queries (43.1%)
+Recall          52.30    73.20    81.50
+================================================================================
 ```
 
 ## System Architecture
@@ -204,26 +196,25 @@ Top-k Results
 
 ```
 AWARE/
-├── main.py                           # Main entry point
-├── README.md                         # This file
-├── requirements.txt                  # Python dependencies
-├── dataset.bash                      # Dataset download script
+├── main.py                              # Main entry point
+├── README.md                            # This file
+├── requirements.txt                     # Python dependencies
+├── specificity_scores_auto_b.py         # Concreteness scoring
 │
 ├── data/
-│   ├── anno.json                    # Annotations
-│   ├── clip_global_image_embeddings.npy
-│   ├── clip_global_image_paths.json
-│   ├── clip_faiss_index.bin
-│   └── Concreteness_ratings_*.txt  # Word concreteness dataset
+│   ├── anno.json                        # Annotations
+│   ├── clip_global_image_embeddings.npy # CLIP ViT-L/14 embeddings
+│   ├── clip_global_image_paths.json     # Image paths
+│   ├── clip_faiss_index.bin             # FAISS index
+│   └── Concreteness_ratings_*.txt       # Word concreteness dataset
 │
 └── src/
-    ├── adaptive_retrieval.py        # Adaptive retrieval system
-    ├── adaptive_retrieval_strategy.py # ACE router implementation
-    ├── retrieval.py                 # Base retrieval system
-    ├── blip.py                      # BLIP re-ranking
-    ├── metrics.py                   # Evaluation metrics
-    ├── dataset.py                   # Dataset loaders
-    └── specificity_scores_auto_b.py # Concreteness scoring
+    ├── adaptive_retrieval.py            # Adaptive retrieval system
+    ├── adaptive_retrieval_strategy.py   # ACE router implementation
+    ├── retrieval.py                     # Base retrieval system
+    ├── blip.py                          # BLIP re-ranking
+    ├── metrics.py                       # Evaluation metrics
+    └── dataset.py                       # Dataset loaders
 ```
 
 ## Advanced Usage

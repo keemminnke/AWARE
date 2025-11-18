@@ -30,82 +30,6 @@ for p in model.parameters():
 model.half()
 
 
-# 2) Utilities to read outputs robustly across HF versions
-@torch.no_grad()
-def _extract_itm_prob(outputs: torch.Tensor) -> float:
-    """
-    Try to extract ITM probability (match) from model outputs.
-    Returns a Python float.
-    """
-    # Common attribute names observed in HF versions
-    candidates = ["itm_score", "itm_logits", "logits", "logits_itm"]
-    logits = None
-    for key in candidates:
-        if hasattr(outputs, key):
-            logits = getattr(outputs, key)
-            break
-
-    if logits is None:
-        # As a last resort, see if outputs is dict-like
-        if isinstance(outputs, dict):
-            for key in candidates:
-                if key in outputs:
-                    logits = outputs[key]
-                    break
-
-    if logits is None:
-        # Fallback: if no ITM head exposed, return neutral 0.5
-        return 0.5
-
-    # Shape handling:
-    # - binary logits: [B, 2] → softmax and take prob of "match" class (index 1)
-    # - single logit:  [B]   → sigmoid
-    if logits.ndim == 2 and logits.size(-1) == 2:
-        prob = F.softmax(logits, dim=-1)[0, 1]
-        return float(prob.item())
-    elif logits.ndim == 1:
-        prob = torch.sigmoid(logits[0])
-        return float(prob.item())
-    else:
-        # Unexpected shape → mean after sigmoid/softmax as a safe default
-        if logits.size(-1) > 1:
-            prob = F.softmax(logits, dim=-1)[0].mean()
-        else:
-            prob = torch.sigmoid(logits).mean()
-        return float(prob.item())
-
-
-@torch.no_grad()
-def _extract_itc_sim(outputs: torch.Tensor) -> float:
-    """
-    Try to extract ITC (contrastive) similarity from outputs if available.
-    Returns a Python float normalized into [0,1]-ish range (heuristic).
-    """
-    # BLIP ITC heads often expose logits_per_image / logits_per_text like CLIP
-    itc_candidates = ["logits_per_image", "logits_per_text"]
-    logits = None
-    for key in itc_candidates:
-        if hasattr(outputs, key):
-            logits = getattr(outputs, key)
-            break
-
-    if logits is None and isinstance(outputs, dict):
-        for key in itc_candidates:
-            if key in outputs:
-                logits = outputs[key]
-                break
-
-    if logits is None:
-        # If ITC head missing, fall back to 0.5
-        return 0.5
-
-    # logits_per_image: shape [B, 1] when passing one text-image pair
-    score = logits.squeeze()
-    score = torch.tanh(score)  # squash to ~[-1,1]
-    score = (score + 1.0) / 2.0  # map to [0,1]
-    return float(score.item())
-
-
 def extract_logits(outputs):
     """Support multiple key names for HF version compatibility"""
     for key in ["itm_logits", "itm_score", "logits"]:
@@ -596,26 +520,3 @@ def get_blip_fast_retriever(data_dir: str = "data") -> BLIPFastRetriever:
     return _blip_fast_retriever
 
 
-def re_rank_blip_fast(
-    text_query: str,
-    image_paths: List[str],
-    top_k: int = 100,
-    data_dir: str = "data",
-) -> List[Tuple[str, float]]:
-    """
-    Fast BLIP re-ranking using precomputed embeddings.
-
-    This function has the same interface as re_rank_blip_ultrafast() but
-    is 10-20x faster by using pre-computed embeddings!
-
-    Args:
-        text_query: Text query
-        image_paths: List of image paths to re-rank
-        top_k: Number of top results to return
-        data_dir: Directory containing embedding files
-
-    Returns:
-        List of (image_path, score) sorted by score descending
-    """
-    retriever = get_blip_fast_retriever(data_dir=data_dir)
-    return retriever.search(text_query, k=top_k, candidate_paths=image_paths)
